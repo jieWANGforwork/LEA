@@ -1,0 +1,35 @@
+dataset: Industry
+language_model: mistral
+sequence_length: 10
+item_embedding_size: 64
+hidden_size:
+  standard_backbone: 64
+  llm_state: 4096
+
+pre_stage:
+  item_tokenization:
+    optimization_steps: 300
+    learning_rate: 0.1
+  reward_state_model:
+    epochs: 10
+    batch_size: 10
+    learning_rate: 0.00001
+    lora_rank: 16
+    lora_alpha: 32
+  action_model:
+    candidate_size: 5
+
+formal_training:
+  batch_size: 100
+  epochs: 30
+  eval_iter: 500
+  discount: 0.5
+  reward_clip:
+    min: -2
+    max: 2
+  learning_rates:
+    sasrec_sa2c_lea: 0.0001
+    gru_baseline: 0.002
+  augmentation_weights:
+    supervised_delta: 0.02
+    q_delta: 0.02

@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Local environments
+.env
+.venv/
+venv/
+env/
+
+# Data and generated artifacts are intentionally excluded from the public repo.
+data/external/
+artifacts/**
+!artifacts/
+!artifacts/README.md
+!artifacts/.gitkeep
+results/**
+!results/
+!results/README.md
+!results/.gitkeep
+
+# Model and experiment outputs
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.npy
+*.npz
+*.pkl
+*.csv
+*.jsonl
+*.log
+wandb/
+
+# OS/editor files
+.DS_Store
+.idea/
+.vscode/

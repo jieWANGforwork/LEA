@@ -1,0 +1,45 @@
+project_root: .
+dataset_name: Industry
+
+data:
+  external_root: data/external
+  dataset_dir: data/external/Industry
+  item_table: data/external/Industry/item_data.csv
+  item_metadata_csv: data/external/Industry/item_metadata.csv
+  item_metadata_pkl: data/external/Industry/item_metadata.pkl
+  train_sequence: data/external/Industry/Industry_train_data_sequence10_id_title.json
+  test_sequence: data/external/Industry/Industry_test_data_sequence10_id_title.json
+  val_sequence: data/external/Industry/Industry_val_data_sequence10_id_title.json
+  train_state_sequence: data/external/Industry/Industry_train_data_state10_sequence10_id_title.json
+  test_state_sequence: data/external/Industry/Industry_test_data_state10_sequence10_id_title.json
+  val_state_sequence: data/external/Industry/Industry_val_data_state10_sequence10_id_title.json
+
+artifacts:
+  root: artifacts
+  llm_models: artifacts/models/llm
+  llm_mistral: artifacts/models/llm/mistral
+  llm_llama2: artifacts/models/llm/llama2
+  le_adapters: artifacts/models/Industry/generation/item_token/mistral
+  reward_arrays: artifacts/models/Industry/item_token
+  reward_positive: artifacts/models/Industry/item_token/reward_pos_item_token_mistral.npy
+  reward_negative: artifacts/models/Industry/item_token/reward10_neg_item_token_mistral.npy
+  state_arrays: artifacts/states
+  llm_states: artifacts/states/llm_states.npy
+  llm_next_states: artifacts/states/llm_next_states.npy
+  legacy_state_train_cache: artifacts/states/LLM_State_train_data.pkl
+  legacy_state_test_cache: artifacts/states/LLM_State_test_data.pkl
+  action_samples: artifacts/actions
+  positive_action_samples: artifacts/actions/pos_sample_distill_item_tokenIndustry_llama2_0.csv
+  prompt_caches: artifacts/prompts
+  text_state_prompt_cache: artifacts/prompts/prompt_item_token_state_tokens.pkl
+  dataset_caches: artifacts/datasets
+  negative_sample_cache: artifacts/datasets/RM_dist_item_token_llama_neg_samples20.pkl
+  legacy_reward_caches: artifacts/rewards
+
+outputs:
+  results_dir: results
+  report_dir: report
+
+logging:
+  wandb_mode: disabled
+  wandb_entity: null
