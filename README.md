@@ -1,304 +1,200 @@
-# LEA Industry
+# LEA
 
-This repository is the cleaned research-code organization for:
+Research code for **Reinforcement Learning-based Recommender Systems with Large Language Models for State Reward and Action Modeling**, published at SIGIR 2024.
 
-**Reinforcement Learning-based Recommender Systems with Large Language Models for State Reward and Action Modeling**.
+[Paper (ACM Digital Library)](https://doi.org/10.1145/3626772.3657767) · [PDF](paper/SIGIR24.pdf) · [Workflow](docs/WORKFLOW.md) · [Script reference](docs/SCRIPT_REFERENCE.md)
 
-The project focuses on the **Industry** dataset setting from the paper. The original research code was spread across the current `Industry` project, earlier `rl-prompt` prototypes, and a more complete `LFM` ablation-study project. This version reorganizes the useful code into a public GitHub-style paper repository while keeping real data, generated reward/state/action files, checkpoints, and experiment logs out of version control.
+LEA uses a large language model as an offline environment (**LE**) for reinforcement-learning-based sequential recommendation. The LE can provide three forms of feedback:
 
-## Documentation Index
+- **state feedback**, which enriches the user representation;
+- **reward feedback**, which assigns action-specific rewards; and
+- **action feedback**, which supplies likely positive actions for data augmentation.
 
-Use this README as the project entry point. More detailed documentation is split by topic:
+The generated feedback is consumed by efficient GRU- or SASRec-based recommenders trained with SNQN or SA2C objectives. At recommendation time, the method ranks items with the sequential model and its supervised head; it does not require an online LLM call.
 
-| Document | Content |
+> **Scope.** This repository is organized around the paper's **Industry** setting, derived from the Amazon Reviews Industrial and Scientific category. The paper also reports experiments on LFM, but this repository does not provide a complete LFM reproduction pipeline.
+
+## Release status
+
+This is a research-code release rather than an installable Python package or a one-command benchmark. The following boundary is important for interpreting the examples below.
+
+| Included in Git | Not included in Git |
 | --- | --- |
-| `docs/ENVIRONMENT.md` | Python/CUDA setup, environment variables, local LLM model paths, data paths, and artifact paths. |
-| `docs/WORKFLOW.md` | End-to-end paper workflow from pre-stage LE feedback generation to formal RL training and evaluation. |
-| `docs/SCRIPT_REFERENCE.md` | Purpose of every organized script and how each script maps to the paper components. |
-| `docs/TRAINING_AND_INFERENCE.md` | Training order, evaluation behavior, inference flow, and online/offline LLM usage. |
-| `docs/DATA_AND_ARTIFACT_MANIFEST.md` | Real server data/artifact paths, copied files, symlinked files, checked dimensions, and legacy/missing artifacts. |
-| `docs/RUNTIME_FILE_USAGE_AUDIT.md` | Code-grounded audit of actual runtime file usage, text-state cache naming, and legacy state-cache dependencies. |
-| `docs/source_mapping/SOURCE_MAPPING.md` | Mapping from cleaned files to original `Industry`, `LFM`, and `rl-prompt` sources. |
-| `scripts/README.md` | How to use the script runner. |
+| Training and pre-stage source code | Amazon review data and processed sequence files |
+| Reference configuration files | Mistral/LLaMA model weights |
+| Paper and technical documentation | Generated LE states, rewards, action samples, and adapters |
+| Project runner and local validation script | Trained recommender checkpoints and experiment results |
 
-## Paper-to-Code Overview
+Data and generated artifacts are excluded by `.gitignore`. Most experiment scripts use class-level `Args` values and additional constants in the source file. The YAML files in `config/` document the intended settings and path contract, but the scripts do **not** load them automatically. Inspect the selected script before starting a long run.
 
-The paper uses a Large Language Model as an offline user environment, abbreviated as **LE**. The LE provides three types of feedback to improve offline RL-based sequential recommendation:
+## Method overview
 
-1. **State Model**: generates LLM-based user state representations from historical item-token interactions.
-2. **Reward Model**: estimates action-specific rewards instead of using one uniform reward for every positive interaction.
-3. **Action Model**: generates likely positive actions used as augmented feedback in offline training.
-4. **Formal RL Training**: trains SNQN or SA2C recommenders with SASRec or GRU backbones using the original interaction data plus LE feedback.
-
-The public code is therefore organized into two execution stages:
-
-- **Pre-stage: feedback definition and generation**
-  - Item tokenization
-  - Reward Model training and reward generation
-  - State Model generation
-  - Action augmentation generation
-
-- **Formal stage: recommendation training**
-  - Baselines
-  - SNQN and SA2C training
-  - SASRec and GRU backbones
-  - LEA, LEAR, LEAS, LEASR, LES, LER, and related ablations
-
-At inference time, the paper evaluates the efficient sequential recommender head rather than calling the LLM online.
-
-## Repository Structure
+The code follows the two-stage design described in the paper:
 
 ```text
-lea_industry_project/
-  README.md
-  requirements.txt
-  .env.example
-  config/
-    industry_default.yaml
-    paths.example.yaml
-  code/
-    pre_stage/
-      item_tokenization/
-      reward_model/
-      state_model/
-      action_model/
-    formal_training/
-      baselines/
-      sasrec/
-        snqn/
-        sa2c/
-        ablation_study/
-      gru/
-        snqn/
-        sa2c/
-        ablation_study/
-  utilities/
-  scripts/
-  data/
-  artifacts/
-  results/
-  report/
-  paper/
-  docs/source_mapping/
+interaction sequences + item text
+              |
+              v
+    offline LLM environment (LE)
+       |          |          |
+     states     rewards   positive actions
+       \          |          /
+        \         |         /
+         v        v        v
+       SNQN / SA2C training
+       with GRU or SASRec
+              |
+              v
+      top-k sequential ranking
+       (no online LLM call)
 ```
 
-## Directory Roles
+The experiment names encode which LE signals are used:
 
-| Directory | Purpose |
+| Name | LE feedback used |
 | --- | --- |
-| `code/pre_stage/` | Code for building LE feedback before formal RL training. |
-| `code/pre_stage/item_tokenization/` | Optimizes item tokens from item textual metadata. |
-| `code/pre_stage/reward_model/` | Trains the Reward Model and generates reward arrays. |
-| `code/pre_stage/state_model/` | Generates LLM state representations used by RL models. |
-| `code/pre_stage/action_model/` | Generates and processes positive action augmentation samples. |
-| `code/formal_training/` | Main recommendation training scripts. |
-| `code/formal_training/baselines/` | Non-LE baselines and original RL baselines. |
-| `code/formal_training/sasrec/` | SASRec backbone experiments. |
-| `code/formal_training/gru/` | GRU backbone experiments. |
-| `utilities/` | Shared dataset loading, evaluation, SASRec modules, and compatibility modules. |
-| `config/` | Public configuration examples for paths and default Industry settings. |
-| `data/` | Local data contract. In this server copy, real Industry data is copied under `data/external/Industry/`; it remains gitignored. |
-| `artifacts/` | Local LE artifacts and model outputs. In this server copy, active reward/action/model files are copied and large state/reward caches are symlinked; all are gitignored. |
-| `results/` | Placeholder for experiment outputs. Generated result files are gitignored. |
-| `report/` | Placeholder for reproduction notes and paper-facing summaries. |
-| `paper/` | Paper PDF. |
-| `docs/source_mapping/` | Detailed old-path to new-path code mapping. |
+| `LEA` | Action augmentation |
+| `LER` | Reward feedback only (ablation) |
+| `LES` | State feedback only (ablation) |
+| `LES'` | LE state without the sequential hidden state (ablation) |
+| `LEAR` | Action augmentation and reward feedback |
+| `LEAS` | Action augmentation and state feedback |
+| `LEASR` | Action augmentation, state feedback, and reward feedback |
+| `LEAS'R` | Action augmentation and reward feedback with the state-only LE variant |
 
-## Environment Setup
+## Repository layout
 
-The original experiments were GPU-heavy and used Mistral/LLaMA-style LLMs with PEFT adapters. Use a CUDA-capable environment for the pre-stage scripts.
+```text
+.
+├── code/
+│   ├── pre_stage/
+│   │   ├── item_tokenization/
+│   │   ├── reward_model/
+│   │   ├── state_model/
+│   │   └── action_model/
+│   └── formal_training/
+│       ├── baselines/
+│       ├── gru/
+│       └── sasrec/
+├── utilities/              # data loading, models, and evaluation
+├── config/                 # reference settings and path examples
+├── scripts/                # project runner and validation
+├── data/                   # local data mount point; contents are ignored
+├── artifacts/              # local models and generated LE files; ignored
+├── results/                # local experiment outputs; ignored
+├── docs/                   # workflow and provenance documentation
+└── paper/SIGIR24.pdf
+```
 
-For the complete setup checklist, see `docs/ENVIRONMENT.md`.
+## Requirements
+
+- Python 3.10 is the documented environment target.
+- A CUDA-capable NVIDIA GPU is expected by the current training and generation entry points. The paper reports running experiments on one NVIDIA H100 GPU.
+- PyTorch must match the installed CUDA version.
+- Local access to the selected Hugging Face model and acceptance of any applicable model license are required for the LLM pre-stage.
+- Sufficient storage is required for model weights and generated artifacts. The legacy state cache documented in the repository is approximately 155 GB; it is not needed by the `.npy`-backed Industry variants, but some SNQN and ablation paths still reference it.
+
+The dependency list is currently unpinned. For a durable reproduction, record the exact resolved environment used for the run.
+
+## Installation
 
 ```bash
+git clone https://github.com/jieWANGforwork/LEA.git
+cd LEA
+
 conda create -n lea-industry python=3.10
 conda activate lea-industry
-
-# Install the PyTorch build that matches your CUDA version first.
-# See https://pytorch.org/get-started/locally/
-pip install -r requirements.txt
 ```
 
-Optional environment variables:
+Install the PyTorch build appropriate for the machine first, following the [official PyTorch selector](https://pytorch.org/get-started/locally/), and then install the remaining declared dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+python -m nltk.downloader stopwords punkt
+```
+
+The helper runner adds the repository and `utilities/` directory to `PYTHONPATH`, runs from the repository root, and disables Weights & Biases network logging by default:
+
+```bash
+bash scripts/run_python.sh <path-to-script.py> [arguments]
+```
+
+Select a GPU if needed:
 
 ```bash
 export LEA_CUDA_VISIBLE_DEVICES=0
 export WANDB_MODE=disabled
-export PYTHONPATH="$PWD/utilities:$PWD"
 ```
 
-If you want online wandb logging:
+To enable Weights & Biases logging, set `WANDB_MODE=online`, `WANDB_ENTITY`, and `WANDB_API_KEY` in the environment. No API key is stored in the repository.
 
-```bash
-export WANDB_MODE=online
-export WANDB_ENTITY=<your-wandb-entity>
-export WANDB_API_KEY=<your-wandb-api-key>
-```
+## Data preparation
 
-The helper runner sets `PYTHONPATH` and defaults wandb to disabled:
-
-```bash
-bash scripts/run_python.sh code/formal_training/baselines/gru_baseline.py
-```
-
-## Data and Artifact Preparation
-
-For this server-side organized project, real Industry data and the currently available LE artifacts have been preserved locally while staying ignored by git. The public path contract is in `config/paths.example.yaml`; the exact server paths and checked artifact dimensions are in `config/server_paths.yaml` and `docs/DATA_AND_ARTIFACT_MANIFEST.md`.
-
-The copied data directory is:
+The dataset is not redistributed in this repository. Obtain the Amazon Reviews data from its [source page](https://nijianmo.github.io/amazon/index.html) and follow its terms of use. The paper uses the **Industrial and Scientific** category. The organized code expects the processed files below:
 
 ```text
 data/external/Industry/
+├── item_data.csv
+├── item_metadata.csv
+├── item_metadata.pkl
+├── Industry_train_data_sequence10_id_title.json
+├── Industry_val_data_sequence10_id_title.json
+├── Industry_test_data_sequence10_id_title.json
+├── Industry_train_data_state10_sequence10_id_title.json
+├── Industry_val_data_state10_sequence10_id_title.json
+└── Industry_test_data_state10_sequence10_id_title.json
 ```
 
-Active data files:
+`item_metadata.csv` is used by the main organized Industry scripts and must provide the product `title` field. Some legacy or ablation paths load `item_metadata.pkl` and expect a compatibility field named `track_name`; for Industry, the audited local pickle set `track_name` equal to `title`.
+
+The repository does not currently expose a complete raw-data download and preprocessing command. See [the data directory contract](data/README.md) and [the data and artifact manifest](docs/DATA_AND_ARTIFACT_MANIFEST.md) for the provenance, expected filenames, and dimensions of the previously audited server-side copy. Absolute `/home/...` paths in the manifest are historical records and are not portable configuration.
+
+## Model and artifact preparation
+
+Place local Hugging Face-compatible model files or caches at the paths expected by the selected script, commonly:
 
 ```text
-  item_data.csv
-  item_metadata.csv
-  item_metadata.pkl
-  Industry_train_data_sequence10_id_title.json
-  Industry_test_data_sequence10_id_title.json
-  Industry_val_data_sequence10_id_title.json
-  Industry_train_data_state10_sequence10_id_title.json
-  Industry_test_data_state10_sequence10_id_title.json
-  Industry_val_data_state10_sequence10_id_title.json
+artifacts/models/llm/mistral/
+artifacts/models/llm/llama2/
 ```
 
-`item_metadata.pkl` was generated from the copied real `item_metadata.csv` and includes a compatibility alias `track_name = title` for older LFM-derived code paths.
-
-Preserved artifacts:
+The `.npy`-backed Industry LE variants, including the SASRec + SA2C example below, expect the following generated inputs:
 
 ```text
-artifacts/models/llm/mistral -> /home/jwang/LLM/mistral
-artifacts/models/llm/llama2 -> /home/jwang/LLM/llama2
-artifacts/models/Industry/generation/item_token/mistral/
 artifacts/models/Industry/item_token/
-artifacts/states/llm_states.npy
-artifacts/states/llm_next_states.npy
-artifacts/actions/pos_sample_distill_item_tokenIndustry_llama2_0.csv
-artifacts/datasets/RM_dist_item_token_llama_neg_samples20.pkl
-artifacts/prompts/prompt_item_token_state_tokens.pkl
-artifacts/rewards/
+├── reward_pos_item_token_mistral.npy
+└── reward10_neg_item_token_mistral.npy
+
+artifacts/states/
+├── llm_states.npy
+└── llm_next_states.npy
+
+artifacts/actions/
+└── pos_sample_distill_item_tokenIndustry_llama2_0.csv
+
+artifacts/datasets/
+└── RM_dist_item_token_llama_neg_samples20.pkl
 ```
 
-The base LLM model directories are symlinks to the server copies, not duplicated files. The Industry LE artifacts, generated state arrays, action samples, prompt cache, negative-sample cache, and real Industry data are present locally but remain ignored by git.
+Additional adapters, score heads, item-token embeddings, and prompt caches are needed when regenerating the LE outputs. The exact requirements vary by script; consult [the workflow](docs/WORKFLOW.md), [script reference](docs/SCRIPT_REFERENCE.md), and [runtime file audit](docs/RUNTIME_FILE_USAGE_AUDIT.md).
 
-The active Industry artifacts were checked for consistency: `48555` train sequences, `48555` LLM states, `48555` positive rewards/actions, and `485550` negative rewards. Several LFM-derived legacy names were normalized to the available Industry files; see the manifest for the complete mapping.
+Some SNQN and legacy ablation/state scripts instead read `artifacts/states/LLM_State_train_data.pkl`. Do not provision that approximately 155 GB cache unless the selected script actually uses it.
 
-Before running experiments, validate the local project state:
+## Validation
+
+After provisioning the complete Industry data and artifact layout, run:
 
 ```bash
 bash scripts/run_python.sh scripts/validate_project.py
 ```
 
-No Industry `LLM_State_test_data.pkl` was found in `rl-prompt` or the other searched project roots. The cleaned scripts now treat that legacy test-state file as optional and fall back to `None`; the current evaluation helper does not consume the tensor. The main Industry LE variants use the checked `llm_states.npy` and `llm_next_states.npy` training artifacts.
+This is a strict validation of the previously audited Industry setup: it checks repository structure, Python syntax, expected files, fixed dataset lengths, fixed artifact shapes, and local model links. It is **not** a fresh-clone smoke test and will intentionally fail while the ignored data or artifacts are absent, or when a different preprocessing split is used.
 
-## Stage 1: Pre-stage Feedback Definition
+## Running experiments
 
-For the full step-by-step workflow with inputs and outputs, see `docs/WORKFLOW.md`.
+### Baselines
 
-### 1. Item Tokenization
-
-Paper role: item tokenization compresses item textual content into the LLM embedding space so that user-item interactions can be represented efficiently in LE prompts.
-
-Main script:
-
-```bash
-bash scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py
-```
-
-Expected input:
-
-- `data/external/Industry/item_data.csv`
-- `data/external/Industry/item_metadata.csv` or `.pkl`
-- local LLM files through `artifacts/models/llm/mistral` or `artifacts/models/llm/llama2` symlinks
-
-Expected output:
-
-- item token embeddings under `artifacts/models/Industry/token_inversion/mistral/`
-
-### 2. Reward Model
-
-Paper role: the Reward Model receives a user history prompt and an action prompt, then produces scalar reward feedback through an LLM score head.
-
-Main scripts:
-
-```bash
-bash scripts/run_python.sh code/pre_stage/reward_model/sample_reward_training_pairs.py
-bash scripts/run_python.sh code/pre_stage/reward_model/train_reward_state_model.py
-bash scripts/run_python.sh code/pre_stage/reward_model/generate_reward_values.py
-```
-
-Expected output:
-
-- score heads and adapters under `artifacts/models/Industry/generation/item_token/mistral/`
-- generated reward arrays under `artifacts/models/Industry/item_token/`
-
-### 3. State Model
-
-Paper role: the State Model produces LLM-based user state vectors from item-token histories. These states are used alone or concatenated with the sequential model hidden state in the RL head.
-
-Main scripts:
-
-```bash
-bash scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py
-bash scripts/run_python.sh code/pre_stage/state_model/collect_llm_states.py
-bash scripts/run_python.sh code/pre_stage/state_model/generate_sa2c_llm_states.py
-```
-
-Expected output:
-
-- `artifacts/states/llm_states.npy`
-- `artifacts/states/llm_next_states.npy`
-
-### 4. Action Model
-
-Paper role: LE predicts likely positive actions from a sampled candidate list. These actions augment supervised learning and Q-learning in the formal training stage.
-
-Main scripts:
-
-```bash
-bash scripts/run_python.sh code/pre_stage/action_model/generate_augmented_actions.py
-bash scripts/run_python.sh code/pre_stage/action_model/generate_item_token_augmented_actions.py
-```
-
-To merge generated CSV shards:
-
-```bash
-bash scripts/run_python.sh code/pre_stage/action_model/process_augmented_actions.py \
-  --left artifacts/actions/part_1.csv \
-  --right artifacts/actions/part_2.csv \
-  --output artifacts/actions/positive_actions.csv
-```
-
-## Stage 2: Formal RL Training
-
-The formal stage trains sequential recommenders with or without LE feedback. The code covers two RL frameworks and two sequential backbones:
-
-- RL frameworks: `SNQN`, `SA2C`
-- Backbones: `SASRec`, `GRU`
-- Metrics: HR and NDCG at multiple cutoffs, implemented in `utilities/evaluate.py`
-
-For detailed training and inference behavior, see `docs/TRAINING_AND_INFERENCE.md`.
-
-### Main Method Names
-
-| Method | Meaning in this project |
-| --- | --- |
-| `SNQN` / `SA2C` | Original RL recommendation baselines. |
-| `LEA` | Action augmentation only. |
-| `LER` | Reward Model feedback only. |
-| `LES` | State Model feedback, normally combined with the sequential hidden state. |
-| `LES'` | State Model only, without the sequential hidden state. |
-| `LEAR` | LE action augmentation plus LE reward feedback. |
-| `LEAS` | LE action augmentation plus LE state feedback. |
-| `LEASR` | LE action augmentation plus LE state and reward feedback. |
-| `LEAS'R` | SA2C state-only variant plus reward feedback. |
-
-### Example Runs
-
-Baselines:
+The baseline entry points need the processed `item_data.csv` plus train and test sequence JSON files, but not the generated LE feedback arrays.
 
 ```bash
 bash scripts/run_python.sh code/formal_training/baselines/gru_baseline.py
@@ -307,98 +203,98 @@ bash scripts/run_python.sh code/formal_training/baselines/sqn_baseline.py
 bash scripts/run_python.sh code/formal_training/baselines/sa2c_baseline.py
 ```
 
-SASRec + SA2C:
+### LE variants
+
+Experiment scripts are grouped by backbone and RL framework:
+
+```text
+code/formal_training/<backbone>/<framework>/<method>.py
+
+<backbone>  = gru | sasrec
+<framework> = snqn | sa2c
+<method>    = lear | leas | leasr | leas_prime_r
+```
+
+For example, the SASRec + SA2C LEASR entry point is:
 
 ```bash
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/lear.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas.py
 bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas_prime_r.py
 ```
 
-The original `code/formal_training/sasrec/sa2c/sa2c.py` script is retained for source mapping. Its legacy test-state read has been made optional, but the preferred direct SA2C baseline entry is `code/formal_training/baselines/sa2c_baseline.py`.
+Before running it, inspect its `Args` class and nearby model/checkpoint constants. The command launches the defaults embedded in that file; changing `config/industry_default.yaml` alone will not change the run.
 
-SASRec + SNQN:
+Ablations live under `code/formal_training/*/ablation_study/`. Several were recovered from older LFM-oriented research paths and retain legacy cache assumptions. Treat them as research references until their inputs have been checked against [the runtime file audit](docs/RUNTIME_FILE_USAGE_AUDIT.md).
+
+### Regenerating LE feedback
+
+The high-level generation order is:
+
+1. build item-token embeddings;
+2. construct reward-model training pairs;
+3. train the reward model and generate reward arrays;
+4. generate state and next-state arrays;
+5. generate and optionally merge positive-action samples; and
+6. train a formal recommendation model.
+
+The corresponding main entry points are:
 
 ```bash
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/snqn.py
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/lear.py
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/leas.py
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/leasr.py
+bash scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py
+bash scripts/run_python.sh code/pre_stage/reward_model/sample_reward_training_pairs.py
+bash scripts/run_python.sh code/pre_stage/reward_model/train_reward_state_model.py
+bash scripts/run_python.sh code/pre_stage/reward_model/generate_reward_values.py
+bash scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py
+bash scripts/run_python.sh code/pre_stage/state_model/generate_sa2c_llm_states.py
+bash scripts/run_python.sh code/pre_stage/action_model/generate_augmented_actions.py
 ```
 
-GRU variants:
+These scripts retain experiment-specific constants and intermediate-file assumptions from the original research workflow. Review the selected source and [end-to-end workflow](docs/WORKFLOW.md) before execution; the list above describes the dependency order, not a turnkey pipeline for a fresh clone.
+
+Generated action shards can be merged with the repository's command-line utility:
 
 ```bash
-bash scripts/run_python.sh code/formal_training/gru/sa2c/leasr.py
-bash scripts/run_python.sh code/formal_training/gru/snqn/leasr.py
+bash scripts/run_python.sh code/pre_stage/action_model/process_augmented_actions.py \
+  --left artifacts/actions/part_1.csv \
+  --right artifacts/actions/part_2.csv \
+  --output artifacts/actions/positive_actions.csv
 ```
 
-Ablation code location:
+## Evaluation and outputs
 
-```bash
-code/formal_training/sasrec/ablation_study/
-code/formal_training/gru/ablation_study/
-```
+Training scripts evaluate ranking with Hit Ratio and NDCG at multiple cutoffs through `utilities/evaluate.py`. Evaluation is embedded in the training programs; there is no generic checkpoint-based inference CLI in this release. See [Training and Inference](docs/TRAINING_AND_INFERENCE.md) for the relevant `forward_eval` paths and method-specific signatures.
 
-The LFM-derived ablation-study scripts are preserved under `code/formal_training/*/ablation_study/`. Several historically expected `LLM_State_test_data.pkl`; the cleaned code now checks for that file and continues with `llm_states_test_tensor=None` when it is absent. See `docs/RUNTIME_FILE_USAGE_AUDIT.md` before running them.
+Console output and optional Weights & Biases runs are the primary experiment logs. The tracked `results/` directory is only a placeholder for local exports. This repository does not include pretrained recommender checkpoints or a machine-readable results bundle, so reproduced numbers should be compared directly with the [paper](https://doi.org/10.1145/3626772.3657767) and reported together with the exact code revision, environment, data split, and script settings.
 
-## Reproducing Results
+## Documentation
 
-1. Run `bash scripts/run_python.sh scripts/validate_project.py`.
-2. Confirm the copied Industry data under `data/external/Industry/`.
-3. Confirm local LLM model availability through `artifacts/models/llm/mistral` or `artifacts/models/llm/llama2`, or update the selected script's model path.
-4. Confirm preserved LE artifacts under `artifacts/models/Industry/`, `artifacts/states/`, `artifacts/actions/`, `artifacts/prompts/`, and `artifacts/datasets/`.
-5. If regenerating from scratch, run item tokenization, Reward Model generation, State Model generation, and Action Model generation in the pre-stage order.
-6. Run formal training scripts for the target backbone and RL framework.
-7. Collect outputs under `results/` and summarize reproduction notes under `report/`.
-
-The exact defaults are in `config/industry_default.yaml`. Some scripts still carry historical class-level `Args` definitions from the research code. For a strict reproduction, review the `Args` class in the specific script before running and align it with the config file.
-
-## Code Quality Changes in This Organized Version
-
-- Reorganized the project into pre-stage and formal-training stages.
-- Renamed scripts to reflect their paper role.
-- Kept real server data/artifacts locally for reproduction while leaving them gitignored for public release.
-- Replaced most personal absolute runtime paths with project-relative paths under `data/external/` and `artifacts/`; the exact source paths are documented in `config/server_paths.yaml` and `docs/DATA_AND_ARTIFACT_MANIFEST.md`.
-- Normalized LFM-derived legacy artifact names to the available Industry files where the code and dimensions showed they were the active inputs.
-- Removed hard-coded wandb API keys; scripts now read `WANDB_API_KEY` if online logging is enabled.
-- Replaced fixed GPU assignments with `LEA_CUDA_VISIBLE_DEVICES`.
-- Removed historical self-printing debug blocks that broke after script renaming.
-- Rewrote `process_augmented_actions.py` as a reusable CLI.
-- Cleaned non-English comments from the organized public code.
-- Added `scripts/validate_project.py` to validate active data/artifact dimensions, Python syntax, public English documentation, and legacy-cache warnings.
-
-## Source Mapping
-
-The full file-by-file source mapping is also available in `docs/source_mapping/SOURCE_MAPPING.md`.
-
-| Organized file | Original source |
+| Document | Purpose |
 | --- | --- |
-| `utilities/utils.py` | `Industry/utils.py` |
-| `utilities/evaluate.py` | `Industry/evaluate.py` |
-| `utilities/SASRecModules.py` / `utilities/sasrec_modules.py` | `Industry/SASRecModules.py` |
-| `utilities/utility.py` | `Industry/utility.py` |
-| `code/pre_stage/item_tokenization/build_item_tokens.py` | `Industry/text_inversion.py` |
-| `code/pre_stage/reward_model/train_reward_state_model.py` | `Industry/RM_Generation_distil_token_mistral.py` |
-| `code/pre_stage/reward_model/sample_reward_training_pairs.py` | `Industry/RM_Sample_distill_token.py` |
-| `code/pre_stage/reward_model/sample_reward_training_pairs_cosine.py` | `Industry/RM_Sample_distill_token_cosine.py` |
-| `code/pre_stage/reward_model/generate_reward_values.py` | `Industry/item_token/Reward_generation_distill_token.py` |
-| `code/pre_stage/state_model/generate_llm_states.py` | `Industry/State_mistral.py` |
-| `code/pre_stage/state_model/collect_llm_states.py` | `Industry/State_mistral_collected.py` |
-| `code/pre_stage/state_model/tokenize_state_sequences.py` | `Industry/State_mistral_tokenization.py` |
-| `code/pre_stage/state_model/generate_sa2c_llm_states.py` | `Industry/State_SA2C_mistral.py` |
-| `code/pre_stage/action_model/generate_augmented_actions.py` | `Industry/Pos_Sample_generation_distill_token.py` |
-| `code/pre_stage/action_model/generate_item_token_augmented_actions.py` | `Industry/item_token/Pos_Sample_generation_distill_token.py` |
-| `code/pre_stage/action_model/process_augmented_actions.py` | `Industry/item_token/pos_sample_process.py`, rewritten as CLI |
-| `code/formal_training/baselines/*` | `Industry/baselines/*`, plus `Industry/GRU.py` |
-| `code/formal_training/sasrec/snqn/*` | `Industry/SAS/SNQN/*` |
-| `code/formal_training/sasrec/sa2c/*` | `Industry/SAS/SA2C/*` |
-| `code/formal_training/gru/snqn/*` | `Industry/GRU/SNQN/*` |
-| `code/formal_training/gru/sa2c/*` | `Industry/GRU/SA2C/*` |
-| `code/formal_training/sasrec/ablation_study/action/*` | `<LLM_ROOT>/LFM/SAS/SA2C/AS-A/*` |
-| `code/formal_training/sasrec/ablation_study/state/*` | `<LLM_ROOT>/LFM/SAS/SA2C/AS-S/*` |
-| `code/formal_training/sasrec/ablation_study/environment/*` | `<LLM_ROOT>/LFM/SAS/SA2C/AS-LE/*` |
-| `code/formal_training/gru/ablation_study/state/*` | `<LLM_ROOT>/LFM/GRU/SA2C/AS-S/*` |
+| [Environment](docs/ENVIRONMENT.md) | CUDA, Python, model-cache, and environment-variable setup |
+| [Workflow](docs/WORKFLOW.md) | Pre-stage generation, formal training, and evaluation order |
+| [Script reference](docs/SCRIPT_REFERENCE.md) | Entry-point inventory and paper-component mapping |
+| [Training and inference](docs/TRAINING_AND_INFERENCE.md) | Training behavior and method-specific inference notes |
+| [Data and artifact manifest](docs/DATA_AND_ARTIFACT_MANIFEST.md) | Historical server provenance, checked filenames, and dimensions |
+| [Runtime file audit](docs/RUNTIME_FILE_USAGE_AUDIT.md) | Active Industry inputs versus legacy cache references |
+| [Source mapping](docs/source_mapping/SOURCE_MAPPING.md) | Mapping from the reorganized files to the original research sources |
 
-Related `rl-prompt` files were inspected as earlier prototypes for State/Reward/Action modeling. The organized repository uses the current `Industry` versions as primary scripts and uses `LFM` only to complete missing ablation-study code.
+## Citation
+
+If this work is useful in your research, please cite:
+
+```bibtex
+@inproceedings{wang2024reinforcement,
+  author    = {Jie Wang and Alexandros Karatzoglou and Ioannis Arapakis and Joemon M. Jose},
+  title     = {Reinforcement Learning-based Recommender Systems with Large Language Models for State Reward and Action Modeling},
+  booktitle = {Proceedings of the 47th International ACM SIGIR Conference on Research and Development in Information Retrieval},
+  series    = {SIGIR '24},
+  pages     = {375--385},
+  year      = {2024},
+  publisher = {Association for Computing Machinery},
+  doi       = {10.1145/3626772.3657767},
+  url       = {https://doi.org/10.1145/3626772.3657767}
+}
+```
+
+## License
+
+No software license file is currently included in this repository. Consequently, the repository does not presently grant a license to use, modify, or redistribute the source code. The Creative Commons notice printed in the paper applies to the paper itself and should not be assumed to license the software. Contact the authors for permission, or add an explicit software license before distributing the code under defined terms.
