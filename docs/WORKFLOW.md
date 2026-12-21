@@ -2,7 +2,7 @@
 
 The project follows the paper's two-stage design.
 
-For this organized server copy, the current Industry data and generated LE artifacts are already present under `data/external/Industry/` and `artifacts/`. Use the pre-stage commands when regenerating artifacts from scratch; otherwise the formal training scripts can consume the preserved files directly.
+Prepare the [Industry data](../data/README.md) before generating feedback. If you have the [required model inputs](DATA_AND_ARTIFACT_MANIFEST.md), go directly to training.
 
 ## Stage 1: Pre-stage LE Feedback Definition
 
@@ -19,12 +19,9 @@ The pre-stage builds the LLM environment feedback used by the formal RL models. 
 | 7 | Action generation | `code/pre_stage/action_model/generate_augmented_actions.py` | item tokens, sequence data, local LLM | positive action samples under `artifacts/actions/` |
 | 8 | Action post-processing | `code/pre_stage/action_model/process_augmented_actions.py` | generated action CSV shards | merged positive action CSV |
 
-Current preserved active artifacts are documented in `docs/DATA_AND_ARTIFACT_MANIFEST.md`. The checked train-sequence, state, reward, and action dimensions all align at `48555` training rows.
-
 Recommended execution order:
 
 ```bash
-bash scripts/run_python.sh scripts/validate_project.py
 bash scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py
 bash scripts/run_python.sh code/pre_stage/reward_model/sample_reward_training_pairs.py
 bash scripts/run_python.sh code/pre_stage/reward_model/train_reward_state_model.py
@@ -80,7 +77,7 @@ bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py
 bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas_prime_r.py
 ```
 
-The older `code/formal_training/sasrec/sa2c/sa2c.py` file is retained for source mapping. The cleaned version treats the legacy `LLM_State_test_data.pkl` cache as optional. Use `code/formal_training/baselines/sa2c_baseline.py` for a direct SA2C baseline run.
+Use `code/formal_training/baselines/sa2c_baseline.py` for the SA2C baseline.
 
 Main SASRec + SNQN runs:
 
@@ -108,21 +105,8 @@ Key utility file:
 utilities/evaluate.py
 ```
 
-Model inference uses the sequential recommender's `forward_eval` method. The LLM is not called online for recommendation ranking; it is only used offline to generate LE feedback artifacts.
+Model inference uses the sequential recommender's `forward_eval` method. The LLM generates feedback offline.
 
-Outputs should be collected under:
-
-```text
-results/
-report/
-```
-
-## Notes on Reproducibility
-
-The cleaned repository keeps the historical research scripts but organizes them by paper role. Many scripts still define class-level `Args` defaults. Before launching a long run, inspect the `Args` class in the selected script and align it with:
-
-- `config/industry_default.yaml`
-- `config/paths.example.yaml`
-- the available generated artifacts under `artifacts/`
-
-For code-grounded active-vs-legacy file usage, see `docs/RUNTIME_FILE_USAGE_AUDIT.md`.
+Save exported metrics in `results/`. The selected training script defines
+its settings in `Args`. See [default hyperparameters](../config/industry_default.yaml)
+and [example paths](../config/paths.example.yaml).

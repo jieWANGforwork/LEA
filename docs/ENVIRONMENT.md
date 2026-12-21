@@ -47,11 +47,11 @@ Optional wandb logging:
 
 ```bash
 export WANDB_MODE=online
-export WANDB_ENTITY=<your-wandb-entity>
-export WANDB_API_KEY=<your-wandb-api-key>
+export WANDB_ENTITY="your-wandb-entity"
+export WANDB_API_KEY="your-wandb-api-key"
 ```
 
-No API key is stored in the repository. Scripts only call `wandb.login` when `WANDB_API_KEY` is set.
+Set your credentials through environment variables when using online logging.
 
 ## 3. Local Model Files
 
@@ -65,83 +65,23 @@ artifacts/models/llm/llama2/
 artifacts/models/llm/gpt2/
 ```
 
-These directories can be real folders or symlinks to a Hugging Face cache. In this server copy:
+The Industry configuration uses Mistral by default. Set the model and data
+paths in the selected script. The [example configuration](../config/paths.example.yaml)
+lists the directory names.
 
-```text
-artifacts/models/llm/mistral -> /home/jwang/LLM/mistral
-artifacts/models/llm/llama2 -> /home/jwang/LLM/llama2
-```
+## 4. Data and feedback
 
-The default Industry configuration assumes Mistral:
+Prepare [the Industry files](../data/README.md), then follow the
+[feedback generation instructions](WORKFLOW.md). Use matching sequence files
+and [generated arrays](DATA_AND_ARTIFACT_MANIFEST.md) for training.
 
-```yaml
-language_model: mistral
-```
+## 5. Running scripts
 
-## 4. Data Location
-
-Real data is excluded from git, but this server-side organized copy already contains the copied Industry data under:
-
-```text
-data/external/Industry/
-```
-
-Active files:
-
-```text
-item_data.csv
-item_metadata.csv
-item_metadata.pkl
-Industry_train_data_sequence10_id_title.json
-Industry_test_data_sequence10_id_title.json
-Industry_val_data_sequence10_id_title.json
-Industry_train_data_state10_sequence10_id_title.json
-Industry_test_data_state10_sequence10_id_title.json
-Industry_val_data_state10_sequence10_id_title.json
-```
-
-The copied source is `/home/jwang/LLM/rl-prompt/examples/movie-rec/Dataset/Industry`. The local `item_metadata.pkl` is derived from the real `item_metadata.csv` and adds `track_name = title` for legacy code compatibility. See `config/paths.example.yaml`, `config/server_paths.yaml`, and `docs/DATA_AND_ARTIFACT_MANIFEST.md` for the complete path contract.
-
-## 5. Generated Artifact Location
-
-Generated files should stay under `artifacts/` and should not be committed. This server copy already contains or links the current active artifacts:
-
-```text
-artifacts/models/Industry/generation/item_token/mistral/
-artifacts/models/Industry/item_token/
-artifacts/states/llm_states.npy
-artifacts/states/llm_next_states.npy
-artifacts/actions/pos_sample_distill_item_tokenIndustry_llama2_0.csv
-artifacts/datasets/RM_dist_item_token_llama_neg_samples20.pkl
-artifacts/prompts/prompt_item_token_state_tokens.pkl
-artifacts/rewards/
-```
-
-Large state/reward caches are symlinks to their original server paths. The repository `.gitignore` excludes generated artifacts, checkpoints, reward arrays, state arrays, positive-action CSV files, logs, and wandb outputs.
-
-## 6. Running Scripts
-
-Use the helper runner from the project root:
-
-```bash
-bash scripts/run_python.sh <python-script> [script arguments]
-```
-
-The runner:
-
-- changes into the project root,
-- sets `PYTHONPATH` to include `utilities/`,
-- defaults `WANDB_MODE` to `disabled`,
-- then runs the requested Python script.
-
-Example:
+Run the helper from the repository root.
 
 ```bash
 bash scripts/run_python.sh code/formal_training/baselines/gru_baseline.py
 ```
 
-Validate the complete organized layout before launching experiments:
-
-```bash
-bash scripts/run_python.sh scripts/validate_project.py
-```
+The [runner](../scripts/README.md) sets the Python import paths and uses
+`WANDB_MODE=disabled` unless you specify a different mode.

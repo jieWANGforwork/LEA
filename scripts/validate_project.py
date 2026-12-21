@@ -141,7 +141,6 @@ def check_public_language() -> None:
         root_path("README.md"),
         root_path("config"),
         root_path("docs"),
-        root_path("report"),
         root_path("scripts"),
         root_path("code"),
         root_path("utilities"),
@@ -195,7 +194,6 @@ def main() -> int:
         "data",
         "artifacts",
         "results",
-        "report",
         "paper",
         "utilities",
         "scripts",
@@ -209,12 +207,10 @@ def main() -> int:
         "requirements.txt",
         "config/industry_default.yaml",
         "config/paths.example.yaml",
-        "config/server_paths.yaml",
         "scripts/run_python.sh",
         "docs/DATA_AND_ARTIFACT_MANIFEST.md",
         "docs/TRAINING_AND_INFERENCE.md",
         "docs/SCRIPT_REFERENCE.md",
-        "docs/source_mapping/SOURCE_MAPPING.md",
         "paper/SIGIR24.pdf",
     ]
     for file_path in required_files:
@@ -257,7 +253,7 @@ def main() -> int:
 
     warn_if_missing(
         "artifacts/states/LLM_State_test_data.pkl",
-        "Optional Industry LLM_State_test_data.pkl is absent; cleaned scripts fall back to None for this legacy test-state cache.",
+        "Optional Industry test cache LLM_State_test_data.pkl is absent.",
     )
 
     check_python_syntax()

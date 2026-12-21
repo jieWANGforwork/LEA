@@ -1,5 +1,4 @@
-# Results Directory
+# Results
 
-Experiment outputs, metric tables, and exported logs can be written here.
-
-This directory is kept in the repository only as a placeholder. Generated result files are ignored by `.gitignore`.
+Use this directory for exported metrics and rankings. The training scripts
+evaluate recommendations with [utilities/evaluate.py](../utilities/evaluate.py).

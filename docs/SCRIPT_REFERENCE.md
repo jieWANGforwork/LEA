@@ -11,9 +11,9 @@ bash scripts/run_python.sh <script-path>
 | Script | Purpose |
 | --- | --- |
 | `scripts/run_python.sh` | Runs a Python script with the project root and `utilities/` on `PYTHONPATH`; defaults `WANDB_MODE=disabled`. |
-| `scripts/validate_project.py` | Validates project layout, active Industry data/artifact dimensions, LLM symlinks, Python syntax, and public English documentation. |
+| `scripts/validate_project.py` | Checks the project layout, Python syntax, and Industry data and feedback dimensions. |
 
-Run validation before experiments:
+To check a complete Industry dataset and generated feedback, run the validator.
 
 ```bash
 bash scripts/run_python.sh scripts/validate_project.py
@@ -54,7 +54,7 @@ bash scripts/run_python.sh scripts/validate_project.py
 | `code/formal_training/sasrec/snqn/leas.py` | LEAS | SNQN with LE state and action feedback. |
 | `code/formal_training/sasrec/snqn/leasr.py` | LEASR | SNQN with LE state, reward, and action feedback. |
 | `code/formal_training/sasrec/snqn/leas_prime_r.py` | LEAS'R | SNQN state-only LE variant with reward and action feedback. |
-| `code/formal_training/sasrec/sa2c/sa2c.py` | SA2C | Historical SASRec SA2C script retained for source mapping; the legacy test-state cache is optional in the cleaned code. Use `code/formal_training/baselines/sa2c_baseline.py` for a direct SA2C baseline run. |
+| `code/formal_training/sasrec/sa2c/sa2c.py` | SA2C | SASRec with an optional test-state cache. |
 | `code/formal_training/sasrec/sa2c/lear.py` | LEAR | SA2C with LE reward and action feedback. |
 | `code/formal_training/sasrec/sa2c/leas.py` | LEAS | SA2C with LE state and action feedback. |
 | `code/formal_training/sasrec/sa2c/leasr.py` | LEASR | SA2C with LE state, reward, and action feedback. |
@@ -90,11 +90,3 @@ bash scripts/run_python.sh scripts/validate_project.py
 | `code/formal_training/sasrec/ablation_study/environment/leas_prime_r_state_variant.py` | LEAS'R environment/state ablation. |
 | `code/formal_training/gru/ablation_study/state/state_plus_sequential_les.py` | GRU state concatenation ablation. |
 | `code/formal_training/gru/ablation_study/state/state_only_les_prime.py` | GRU state-only ablation. |
-
-## Runtime Status
-
-The direct artifact-backed Industry LE training scripts are the main `lear.py`, `leas.py`, `leasr.py`, and `leas_prime_r.py` variants that use the checked `llm_states.npy`, `llm_next_states.npy`, reward arrays, action CSV, and negative-sample cache.
-
-Several LFM-derived ablation scripts and some older state-cache variants historically read `artifacts/states/LLM_State_test_data.pkl`. No Industry file with that name was found on this server or in `rl-prompt`. The cleaned code now checks for this optional cache and falls back to `None`.
-
-See `docs/RUNTIME_FILE_USAGE_AUDIT.md` for the code-grounded file usage audit.

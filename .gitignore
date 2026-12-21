@@ -6,6 +6,8 @@ __pycache__/
 .mypy_cache/
 
 # Local environments
+/config/server_paths.yaml
+/report/
 .env
 .venv/
 venv/

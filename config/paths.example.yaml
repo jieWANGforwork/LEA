@@ -38,7 +38,6 @@ artifacts:
 
 outputs:
   results_dir: results
-  report_dir: report
 
 logging:
   wandb_mode: disabled
