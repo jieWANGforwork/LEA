@@ -3,9 +3,9 @@ torch
 numpy
 pandas
 datasets
-accelerate
-transformers
-peft
+accelerate==1.10.1
+transformers==4.57.1
+peft==0.17.1
 sentencepiece
 nltk
 tqdm

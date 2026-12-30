@@ -13,6 +13,6 @@ For `--dataset D`, paths below are relative to `artifacts/D/`. Let `N` be the tr
 
 Training uses the same positive reward for the observed and augmented actions. For each example, the first ten IDs of its twenty negative candidates must correspond to the ten negative rewards in the same order. The training loader samples one paired ID and reward. The loader divides rewards by ten and clips them to the interval [−2, 2].
 
-The input checker validates file shapes, item ranges and counts. Preserve a consistent row order throughout preparation. Equal file lengths alone cannot establish row identity.
+The negative ID table retains its established filename for compatibility with the LEASR loader. The shared Mistral adapter and reward head score the items. The new tables include training row indices and the negative table also records each candidate's position. The input checker verifies these indices when present, as well as file shapes, item ranges and counts.
 
 See [offline preparation](../docs/WORKFLOW.md) for the individual components and [the training command](../README.md#select-a-dataset) for running LEASR.

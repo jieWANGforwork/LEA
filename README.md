@@ -6,7 +6,7 @@ LEASR uses a language model to prepare three kinds of feedback for sequential re
 
 ## Setup
 
-Use Python 3.10 and install PyTorch for your hardware. The offline language model stages also require access to the corresponding base models and adapters.
+Use Python 3.10 and install PyTorch for your hardware. Preparing LE from scratch requires access to Mistral-7B-v0.1 and the item metadata. The [LE workflow](docs/WORKFLOW.md) trains one shared adapter for State and Reward and uses it to choose an augmented action from five candidates.
 
 ```bash
 git clone https://github.com/jieWANGforwork/LEA.git
@@ -28,7 +28,7 @@ python3 scripts/validate_project.py --dataset "$dataset" --layout-only
 ```
 
 1. Arrange the [item tables and interaction sequences](data/README.md).
-2. Prepare the [offline LE inputs](docs/WORKFLOW.md) or supply the [aligned artifacts](artifacts/README.md) directly.
+2. Prepare the [offline LE inputs](docs/WORKFLOW.md) with an existing top-five list or ranker, or supply the [aligned artifacts](artifacts/README.md) directly.
 3. Check the inputs for the selected dataset and start training.
 
 ```bash
@@ -48,6 +48,8 @@ python3 scripts/validate_project.py --dataset "$dataset" --eval-split val
 The Q head receives the sequence state concatenated with the projected LM state. Its default input width is **64 + 4096 = 4160**. With `--projection-dim 64` the input width is 128 and the stored states stay 4096-dimensional.
 
 ## Training
+
+The following defaults describe the LEASR implementation in this repository. The offline LE settings are listed in the [preparation guide](docs/WORKFLOW.md).
 
 For each batch, the [training entry point](code/formal_training/sasrec/sa2c/leasr.py) randomly picks one network as Main and uses the other as Target. Each network has its own Adam optimizer with separate learning rates for the sequence encoder and Q head. Both networks share one `score_head1` projection with its own Adam optimizer. Each batch updates the current Main network and the shared projection once.
 

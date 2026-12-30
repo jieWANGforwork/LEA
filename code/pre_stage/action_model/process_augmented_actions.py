@@ -4,13 +4,14 @@ import ast
 import json
 
 from lea_config import dataset_parser, parse_dataset
-from preparation import relative_file
+from preparation import relative_file, require_new
 
 
 def merge(args):
     import pandas as pd
 
     paths = args.paths
+    require_new(paths.actions)
     with paths.sequence("train").open(encoding="utf-8") as handle:
         train = json.load(handle)
     files = [paths.actions.parent / part for part in args.parts]
@@ -19,6 +20,8 @@ def merge(args):
     merged = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
     if len(merged) != len(train):
         raise ValueError(f"Expected {len(train)} action rows, got {len(merged)}.")
+    if "row_index" not in merged or merged["row_index"].tolist() != list(range(len(train))):
+        raise ValueError("Action slices must cover consecutive training rows exactly once.")
     for i, state in enumerate(merged["state"]):
         if ast.literal_eval(state) != train[i]["state"]:
             raise ValueError(f"Action slice order differs from training data at row {i}.")
@@ -26,7 +29,7 @@ def merge(args):
     predicted = merged["predict"]
     if not predicted.between(0, n_items - 1).all() or (predicted % 1 != 0).any():
         raise ValueError("Invalid predicted item ID.")
-    merged[["state", "predict"]].to_csv(paths.actions, index=False)
+    merged[["row_index", "state", "predict"]].to_csv(paths.actions, index=False, mode="x")
     print(f"Saved {len(merged)} actions to {paths.actions}")
 
 

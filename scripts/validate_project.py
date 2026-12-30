@@ -60,13 +60,18 @@ def validate_inputs(inputs, state_dim):
     check_state_shapes(current.shape, following.shape, n, state_dim)
     if current.dtype != np.float32 or following.dtype != np.float32:
         raise ValueError("Both state arrays must use float32.")
-    if array("positive_rewards").shape != (n, 1):
+    positive, negative = array("positive_rewards"), array("negative_rewards")
+    if positive.shape != (n, 1):
         raise ValueError(f"Expected positive rewards of shape ({n}, 1).")
-    if array("negative_rewards").shape not in {(10 * n, 1), (n, 10)}:
+    if negative.shape not in {(10 * n, 1), (n, 10)}:
         raise ValueError("Expected ten ordered negative rewards per training row.")
+    if not np.isfinite(positive).all() or not np.isfinite(negative).all():
+        raise ValueError("All reward scores must be finite.")
 
-    actions = pd.read_csv(inputs["actions"])["predict"]
-    candidates = pd.read_pickle(inputs["negatives"])["action_sample"]
+    action_table = pd.read_csv(inputs["actions"])
+    negative_table = pd.read_pickle(inputs["negatives"])
+    actions = action_table["predict"]
+    candidates = negative_table["action_sample"]
     for label, values, expected in (
         ("actions", actions, n),
         ("negative candidates", candidates, 20 * n),
@@ -75,6 +80,30 @@ def validate_inputs(inputs, state_dim):
             raise ValueError(f"Expected {expected} nonempty {label}.")
         if not values.between(0, items - 1).all() or (values % 1 != 0).any():
             raise ValueError(f"Out-of-range or non-integer item IDs in {label}.")
+    # Older prepared tables may lack indices. Check every index when available.
+    if "row_index" in action_table and not np.array_equal(action_table["row_index"], np.arange(n)):
+        raise ValueError("Augmented action rows are out of order.")
+    if "row_index" in negative_table and not np.array_equal(
+        negative_table["row_index"], np.repeat(np.arange(n), 20)
+    ):
+        raise ValueError("Negative candidate groups are out of order.")
+    if "candidate_index" in negative_table and not np.array_equal(
+        negative_table["candidate_index"], np.tile(np.arange(20), n)
+    ):
+        raise ValueError("Negative candidate positions do not match reward order.")
+    indexed_actions = "state" in action_table and "row_index" in action_table
+    if indexed_actions or "candidate_index" in negative_table:
+        with inputs["train"].open(encoding="utf-8") as handle:
+            train = json.load(handle)
+        if indexed_actions:
+            for i, state in enumerate(action_table["state"]):
+                if ast.literal_eval(state) != train[i]["state"]:
+                    raise ValueError(f"Action history differs at row {i}.")
+        if "candidate_index" in negative_table:
+            groups = candidates.to_numpy().reshape(n, 20)
+            observed = np.array([row["action"] for row in train])
+            if (groups == observed[:, None]).any() or (np.diff(np.sort(groups, axis=1)) == 0).any():
+                raise ValueError("Expected 20 distinct negatives excluding the observed item.")
     print(f"{items} items, {n} training rows, {m} evaluation rows")
 
 
@@ -102,7 +131,7 @@ def main():
         parser.error("Missing input files\n" + "\n".join(missing))
     try:
         validate_inputs(inputs, args.state_dim)
-    except (ValueError, KeyError, TypeError, OSError, IndexError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, IndexError, SyntaxError) as exc:
         parser.error(str(exc))
     print("Input shapes, counts and item ranges passed.")
     return 0

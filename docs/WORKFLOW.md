@@ -1,60 +1,62 @@
-# Offline LE preparation
+# Preparing the language model environment
 
-All stages use the same `--dataset` name and directory roots as [LEASR](../README.md). Run them from the repository root with `./scripts/run_python.sh`. Each script accepts `--help` without loading a model. You can supply previously prepared [training inputs](../artifacts/README.md) and skip these stages.
+Use the same `--dataset` throughout. The commands below use Mistral-7B-v0.1 and the [catalog and training sequences](../data/README.md). They read only training interactions. Validation and test data are reserved for the recommender. If you already have all six [offline inputs](../artifacts/README.md), go straight to [LEASR](../README.md#select-a-dataset).
 
-## Item tokens
+Start from the repository root with a fresh artifact directory. To keep an existing run, pass the same new `--artifact-root` to all commands. The LE scripts reject existing output files.
 
-Prepare the [metadata](../data/README.md) and install the text resources used for item descriptions. Choose the language model that will consume the item tokens.
+## 1. Fit item tokens
 
 ```bash
 dataset=Books
 python3 -m nltk.downloader stopwords punkt punkt_tab
-./scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py \
-  --dataset "$dataset" --lm mistral
+./scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py --dataset "$dataset"
 ```
 
-The [item token builder](../code/pre_stage/item_tokenization/build_item_tokens.py) supports `mistral` and `llama2`. It writes ordered shards under `models/token_inversion/<lm>/` in the dataset's artifact directory. The same catalog order must be used by the teacher, the tokenizer and the sequence files.
+The [item token builder](../code/pre_stage/item_tokenization/build_item_tokens.py) freezes Mistral and optimizes one vector per catalog item from its text. Each batch receives 300 updates at a learning rate of 0.005, following Section 4.5 of the [paper](../paper/SIGIR24.pdf). Item IDs determine the order of the shards in `artifacts/<dataset>/models/token_inversion/mistral/`.
 
-In the commands below, model paths are relative to `artifacts/<dataset>/models/`. For files named `items_float16_300_0.pth`, `items_float16_300_1.pth` and so on, specify the prefix up to `items_float16_300`. Choose a prefix for the matching base model. The scripts check the shard numbering and total item count.
-
-## State
-
-The [state exporter](../code/pre_stage/state_model/generate_llm_states.py) loads a Mistral adapter, encodes the current and next histories in training order and writes the two state matrices. Set `STATE_ADAPTER` to the relative directory of your trained adapter.
+## 2. Train State and Reward together
 
 ```bash
-./scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py \
-  --dataset "$dataset" --adapter "$STATE_ADAPTER" \
-  --item-token-prefix token_inversion/mistral/items_float16_300
+./scripts/run_python.sh code/pre_stage/reward_model/train_reward_state_model.py --dataset "$dataset"
 ```
 
-## Reward
+A single [training loop](../utilities/reward_training.py) updates a shared LoRA adapter and a linear reward head. The state loss compares each history with its actual next item and the other items in the batch. The reward loss compares the scores of an observed and a sampled item for that same history. The implementation adds the two terms from Section 3.2 with equal weight.
 
-For training scripts, pass `--dataset` and `--item-token-prefix`. Use `--domain` to set the category wording in item prompts. The default wording uses the dataset name.
+The run samples 10% of training rows without replacement, rounded down with a minimum of one. It uses Adam at 0.00001 for 10 epochs. The default batch size is 10. Section 4.5 mentions both 10 and 20, so `--batch-size` is configurable. The default seed is 777. Set `--domain` if the wording of the prompts should differ from the dataset name.
 
-| Component | Purpose |
-| --- | --- |
-| [Prompt pair preparation](../code/pre_stage/reward_model/prepare_reward_pairs.py) | Create twenty distinct negative candidates per training row, excluding the observed action. |
-| [Pairwise reward training](../code/pre_stage/reward_model/train_reward_model.py) | Fit a Llama 2 adapter and score head from positive and sampled negative items. |
-| [Reward training with cosine scores](../code/pre_stage/reward_model/train_reward_model_cosine.py) | Compute an additional similarity score with Mistral. The optimizer uses the pairwise reward loss. |
-| [Joint state and reward training](../code/pre_stage/reward_model/train_reward_state_model.py) | Train a Mistral adapter with the state and reward objectives. |
-| [Reward scoring](../code/pre_stage/reward_model/generate_reward_values.py) | Score prepared prompts with a Llama 2 `--adapter` and `--score-head`. |
+The [shared checkpoint](../utilities/language_model.py) is written to `artifacts/<dataset>/models/le/`. It contains `adapter/`, `reward_head.pt` and `config.json`. All three exports load this checkpoint, reuse the item vectors and check the training files against the saved hashes.
 
-The prompt pair builder uses `--dataset` and optional `--domain`. It needs at least 21 items and writes `datasets/Dataset_Reward_generation_distill_token.pkl`. Keep an existing pair table when scoring a fixed candidate set. Resampling changes the negative IDs.
+## 3. Export states and rewards
 
-Reward training uses up to the first 10,000 training rows. The scoring script takes `--source augmented` for the action CSV or `--source positive` and `--source negative` for prepared prompt groups in `datasets/Dataset_Reward_generation_distill_token.pkl`. The grouped table requires `pos_sample_prompt`, `neg_sample_prompt` and `action_sample` with twenty rows per example.
+```bash
+./scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py --dataset "$dataset"
+./scripts/run_python.sh code/pre_stage/reward_model/generate_reward_values.py --dataset "$dataset"
+```
 
-Scoring writes separate scores and action IDs under `rewards/`. These are intermediate outputs. The main loader expects the [aligned reward arrays and negative IDs](../artifacts/README.md) from the same reward model and candidate order. Supply that matching set separately. The scorer cannot infer it from filenames.
+Both commands cover the entire training split in file order.
 
-## Action
+- [State export](../code/pre_stage/state_model/generate_llm_states.py) takes the final non-padding hidden vector for each current and next history.
+- [Reward export](../code/pre_stage/reward_model/generate_reward_values.py) scores the observed item and samples 20 distinct negative IDs per row. It scores the first ten negatives in order and saves the IDs and unscaled scores together in the [LEASR input layout](../artifacts/README.md). The catalog must contain at least 21 items.
 
-Both action scripts require a Llama 2 action adapter, a compatible 64-dimensional candidate model checkpoint (`--teacher`) and matching item tokens. Supply these weights separately. The [top-five selector](../code/pre_stage/action_model/generate_item_token_augmented_actions.py) draws from ranks 1–5. The [alternate selector](../code/pre_stage/action_model/generate_augmented_actions.py) draws from ranks 23–27. Choose the selector matching the adapter.
+## 4. Prompt LE for an augmented action
+
+Section 3.4 starts from the five highest-ranked items supplied by an early supervised recommender. Provide a [top-five file](../data/README.md#top-five-candidates) ordered by training row.
 
 ```bash
 ./scripts/run_python.sh code/pre_stage/action_model/generate_item_token_augmented_actions.py \
-  --dataset "$dataset" --adapter "$ACTION_ADAPTER" --teacher "$TEACHER" \
-  --item-token-prefix token_inversion/llama2/items_float16_300 --output full.csv
-./scripts/run_python.sh code/pre_stage/action_model/process_augmented_actions.py \
-  --dataset "$dataset" --parts full.csv
+  --dataset "$dataset" --candidates top5.json
 ```
 
-For large datasets, use `--start-row` and `--stop-row` to create consecutive, non-overlapping slices. The stop index is exclusive. Pass their filenames to the [action merger](../code/pre_stage/action_model/process_augmented_actions.py) in training order. It checks histories and item IDs before writing `actions/augmented_actions.csv`.
+If you have an existing 64-dimensional SASRec ranker instead, replace `--candidates top5.json` with `--teacher ranker.pth`. The checkpoint path is relative to `artifacts/<dataset>/models/`. Only the sequence encoder and supervised head supply the five candidates. Use a ranker trained on training data with the same item IDs.
+
+The [prompt](../utilities/le_data.py) includes the history and five items labeled A through E. LE picks the position with the largest next-token score and writes its item ID to `actions/augmented_actions.csv`. The action step requires no additional fine-tuning. The observed next item is never passed as a label to the prompt.
+
+For a large split, use `--start-row`, `--stop-row` (exclusive) and `--output part.csv` for each slice. Supply the slice filenames in order to the [merger](../code/pre_stage/action_model/process_augmented_actions.py) with `--parts part1.csv part2.csv`. The merger checks the original row indices and histories.
+
+## 5. Check the inputs
+
+```bash
+python3 scripts/validate_project.py --dataset "$dataset"
+```
+
+Then follow the [training command](../README.md#select-a-dataset). Run `python3 -m unittest discover -s tests -v` to check the losses and data alignment with synthetic scores, without downloading model weights.

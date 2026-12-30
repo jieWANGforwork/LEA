@@ -1,15 +1,14 @@
-"""Candidate selection shared by the two action prompt formats."""
+"""Obtain a top-five list from an existing ranker or a file, then prompt LE once."""
 
 import pandas as pd
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
 
-from language_model import ItemLanguageModel
+from language_model import load_environment
+from le_data import LABELS, action_prompt, label_ids, read_candidates, read_training
 from lea_config import SEQUENCE_LENGTH
-from preparation import load_item_tokens
+from preparation import require_new
 from SASRecModules import MultiHeadAttention, PositionwiseFeedForward
-from utils import Dataset_RM_Sample_distill_token, extract_axis_1
 
 
 class SASRec(nn.Module):
@@ -44,62 +43,72 @@ class SASRec(nn.Module):
         ff_out = self.feed_forward(self.ln_2(mh_attn_out))
         ff_out *= mask
         ff_out = self.ln_3(ff_out)
-        state_hidden = extract_axis_1(ff_out, len_states - 1)
-        supervised_output = self.s_fc(state_hidden).squeeze(1)
+        state_hidden = ff_out[torch.arange(len(states), device=states.device), len_states - 1]
+        supervised_output = self.s_fc(state_hidden)
         return supervised_output
 
 
-@torch.no_grad()
-def select_actions(args, *, offset, verbalizers, max_length):
-    paths = args.paths
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    items = pd.read_csv(paths.data / "item_metadata.csv")
-    n_items = len(pd.read_csv(paths.data / "item_data.csv"))
-    k = len(verbalizers) - 1
-    if n_items < k + offset:
-        raise ValueError(f"This candidate window requires at least {k + offset} items.")
-    rows = Dataset_RM_Sample_distill_token(
-        paths.sequence("train"), "train", items, pos_sample=True, k=k, domain=args.domain
-    )
-    stop = len(rows) if args.stop_row is None else args.stop_row
-    if not args.start_row < stop <= len(rows):
-        raise ValueError("The selected rows are outside the training split.")
-    rows = rows.select(range(args.start_row, stop))
-    loader = DataLoader(rows, batch_size=20, shuffle=False)
-
-    tokens = load_item_tokens(args.item_token_prefix, n_items, device)
-    teacher = SASRec(
-        hidden_size=64, item_num=n_items, state_size=SEQUENCE_LENGTH, dropout=0.1, device=device
-    ).to(device)
-    state_dict = torch.load(args.teacher, map_location=device)
-    missing, _ = teacher.load_state_dict(state_dict, strict=False)
+def rank_candidates(checkpoint, rows, count, device):
+    """Read only the supervised head and encoder of an existing 64-dimensional ranker."""
+    teacher = SASRec(64, count, SEQUENCE_LENGTH, 0.1, device).to(device)
+    weights = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    missing, _ = teacher.load_state_dict(weights, strict=False)
     if missing:
         raise ValueError(f"Incomplete candidate model, missing {missing}")
     teacher.eval()
-    lm = ItemLanguageModel("llama2", tokens, adapter=args.adapter).to(device)
-    lm.eval()
-    labels = [lm._tokenizer.convert_tokens_to_ids(word) for word in verbalizers]
-    histories, predictions = [], []
-    for batch in loader:
-        states = torch.stack(batch["state"], dim=-1).to(device).long()
-        scores = teacher(states, batch["len_state"].to(device).long())
-        order = torch.argsort(scores, dim=-1)
-        candidates = order[:, -(k + offset) : n_items - offset]
-        lists = [
-            ", ".join(f"{verbalizers[j + 1]} ITEM_{item}" for j, item in enumerate(row)) + "]. "
-            for row in candidates.tolist()
-        ]
-        prompts = [
-            before + choices + after
-            for before, choices, after in zip(
-                batch["pos_sample_prompt_pre"], lists, batch["pos_sample_prompt_post"]
-            )
-        ]
-        logits = lm.encode(prompts, max_length, logits=True)
-        probs = torch.softmax(logits[:, labels], dim=-1)
-        selected = torch.argmax(probs[:, 1:], dim=1)
-        histories.extend(states.tolist())
-        predictions.extend(candidates[torch.arange(len(states)), selected].tolist())
+    candidates = []
+    for start in range(0, len(rows), 256):
+        batch = rows[start : start + 256]
+        states = torch.tensor([row["state"] for row in batch], device=device)
+        lengths = torch.tensor([row["len_state"] for row in batch], device=device)
+        scores = teacher(states, lengths)
+        candidates.extend(scores.topk(len(LABELS), dim=1).indices.tolist())
+    return candidates
 
+
+def prompt_actions(rows, candidates, domain, choose):
+    if len(rows) != len(candidates):
+        raise ValueError("One candidate list is required per history.")
+    predictions = []
+    for start in range(0, len(rows), 20):
+        batch = rows[start : start + 20]
+        lists = candidates[start : start + len(batch)]
+        prompts = [action_prompt(row, items, domain) for row, items in zip(batch, lists)]
+        positions = choose(prompts)
+        if len(positions) != len(batch) or any(not 0 <= j < len(LABELS) for j in positions):
+            raise ValueError("LE must select one of five positions per history.")
+        predictions.extend(items[j] for items, j in zip(lists, positions))
+    return predictions
+
+
+@torch.inference_mode()
+def select_actions(args):
+    paths = args.paths
+    require_new(args.output)
+    rows, count = read_training(paths)
+    if count < len(LABELS):
+        raise ValueError("At least five items are required.")
+    start = args.start_row
+    stop = len(rows) if args.stop_row is None else args.stop_row
+    if not start < stop <= len(rows):
+        raise ValueError("The selected rows are outside the training split.")
+    selected = rows[start:stop]
+    if args.candidates:
+        lists = read_candidates(args.candidates, rows, count)[start:stop]
+    else:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        lists = rank_candidates(args.teacher, selected, count, device)
+    le, settings = load_environment(paths, count)
+    labels = label_ids(le.tokenizer)
+    predicted = prompt_actions(
+        selected, lists, settings["domain"], lambda prompts: le.choose(prompts, labels)
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"state": histories, "predict": predictions}).to_csv(args.output, index=False)
+    pd.DataFrame(
+        {
+            "row_index": range(start, stop),
+            "state": [row["state"] for row in selected],
+            "predict": predicted,
+        }
+    ).to_csv(args.output, index=False, mode="x")
+    print(f"Saved {len(predicted)} augmented actions to {args.output}")

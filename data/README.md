@@ -32,3 +32,15 @@ Each JSON file holds a list of examples. The item vocabulary must use the same z
 ```
 
 The row index binds each training example to its [offline feedback](../artifacts/README.md). If you reorder or filter the training split, apply the same change to all aligned inputs.
+
+## Top-five candidates
+
+For direct action prompting, put `top5.json` beside the training JSON. Include one entry per training row, starting at zero. Copy the padded history and list the five distinct candidate item IDs in descending order of the supervised ranker's scores. For the example above, one entry might be
+
+```json
+[
+  {"row_index": 0, "state": [2, 4, 6, 6, 6, 6, 6, 6, 6, 6], "candidates": [5, 3, 1, 0, 2]}
+]
+```
+
+The six-item example illustrates the format. For the full LE workflow, reward sampling needs at least 21 catalog items. Use training data only to construct the candidate lists. If an existing ranker checkpoint supplies them, the file is optional.

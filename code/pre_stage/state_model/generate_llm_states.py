@@ -1,75 +1,45 @@
-"""Export current and next LM state matrices in training-row order."""
+"""Export the current and next states using the shared LE checkpoint."""
 
-from preparation import load_item_tokens, stage_options
+from preparation import require_new, stage_options
 
 if __name__ == "__main__":
     args = stage_options("states", __doc__)
 
-from tempfile import TemporaryDirectory
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
-import pandas as pd
 import torch
-from peft import PeftModel
-from language_model import attach_items, load_backbone
-from utils import load_json
+
+from language_model import load_environment
+from le_data import history, read_training
 
 
-def history(row, key):
-    length = row["len_" + key]
-    return " ".join(f"ITEM_{item}" for item in row[key][:length])
-
-
-@torch.no_grad()
-def encode(model, tokenizer, texts, device):
-    tokens = tokenizer(
-        texts,
-        padding="longest",
-        max_length=250,
-        truncation=True,
-        return_tensors="pt",
-        add_special_tokens=True,
-    ).to(device)
-    tokens.pop("token_type_ids", None)
-    hidden = model(**tokens, output_hidden_states=True).hidden_states[-1]
-    return hidden[:, -1, :].float().cpu().numpy()
-
-
-def export_states(args):
-    paths = args.paths
-    rows = load_json(paths.sequence("train"))
-    if not rows:
-        raise ValueError("The training split is empty.")
-    item_count = len(pd.read_csv(paths.data / "item_data.csv"))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    items = load_item_tokens(args.item_token_prefix, item_count, device)
-    tokenizer, generator = load_backbone("mistral")
-    width = generator.config.hidden_size
-    attach_items(tokenizer, generator, items)
-    model = PeftModel.from_pretrained(generator, str(args.adapter), is_trainable=False)
-    model.eval()
-
+@torch.inference_mode()
+def export_states(paths):
+    outputs = {"state": "llm_states.npy", "next_state": "llm_next_states.npy"}
+    require_new(*(paths.states / name for name in outputs.values()))
+    rows, count = read_training(paths)
+    le, _ = load_environment(paths, count)
     paths.states.mkdir(parents=True, exist_ok=True)
-    shape = (len(rows), width)
-    with TemporaryDirectory(dir=paths.states) as temp:
-        outputs = {
-            key: np.lib.format.open_memmap(
-                Path(temp) / f"llm_{key}s.npy", mode="w+", dtype=np.float32, shape=shape
+    with TemporaryDirectory(dir=paths.states) as tmp:
+        for key, name in outputs.items():
+            target = np.lib.format.open_memmap(
+                Path(tmp) / name, mode="w+", dtype=np.float32, shape=(len(rows), le.width)
             )
-            for key in ("state", "next_state")
-        }
-        for start in range(0, len(rows), 100):
-            batch = rows[start : start + 100]
-            for key, output in outputs.items():
+            for start in range(0, len(rows), 100):
+                batch = rows[start : start + 100]
                 texts = [history(row, key) for row in batch]
-                output[start : start + len(batch)] = encode(model, tokenizer, texts, device)
-        for output in outputs.values():
-            output.flush()
-        for key in outputs:
-            name = f"llm_{key}s.npy"
-            (Path(temp) / name).replace(paths.states / name)
+                values = le.encode(texts).float().cpu().numpy()
+                if values.shape != (len(batch), le.width) or not np.isfinite(values).all():
+                    raise ValueError(f"Invalid {key} vectors starting at row {start}.")
+                target[start : start + len(batch)] = values
+            target.flush()
+            del target
+        for name in outputs.values():
+            (Path(tmp) / name).rename(paths.states / name)
+    print(f"Saved {len(rows)} pairs of {le.width}-dimensional states to {paths.states}")
 
 
 if __name__ == "__main__":
-    export_states(args)
+    export_states(args.paths)
