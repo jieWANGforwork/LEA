@@ -24,7 +24,7 @@ Pass a dataset name with `--dataset`. The name selects both `data/external/<data
 
 ```bash
 dataset=Books
-python3 scripts/validate_project.py --dataset "$dataset" --eval-split val --layout-only
+python3 scripts/validate_project.py --dataset "$dataset" --layout-only
 ```
 
 1. Arrange the [item tables and interaction sequences](data/README.md).
@@ -34,7 +34,7 @@ python3 scripts/validate_project.py --dataset "$dataset" --eval-split val --layo
 ```bash
 python3 scripts/validate_project.py --dataset "$dataset" --eval-split val
 ./scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py \
-  --dataset "$dataset" --eval-split val
+  --dataset "$dataset"
 ```
 
 ## Model dimensions
@@ -47,11 +47,40 @@ python3 scripts/validate_project.py --dataset "$dataset" --eval-split val
 
 The Q head receives the sequence state concatenated with the projected LM state. Its default input width is **64 + 4096 = 4160**. With `--projection-dim 64` the input width is 128 and the stored states stay 4096-dimensional.
 
-The training loop optimizes the two recommendation networks. Its shared projection participates in the forward pass and stays outside their optimizers.
+## Training
 
-## Evaluation
+For each batch, the [training entry point](code/formal_training/sasrec/sa2c/leasr.py) randomly picks one network as Main and uses the other as Target. Each network has its own Adam optimizer with separate learning rates for the sequence encoder and Q head. Both networks share one `score_head1` projection with its own Adam optimizer. Each batch updates the current Main network and the shared projection once.
 
-The [training entry point](code/formal_training/sasrec/sa2c/leasr.py) reports HR and NDCG at 1, 5, 10 and 20 for both networks every 500 updates. The log identifies the split, step, role and network. Use `--eval-split val` for development. Omitting this option selects `test`. The entry point reports metrics without automatically selecting or saving a checkpoint.
+| Parameter | Default |
+| --- | ---: |
+| Sequence and ranking learning rate | 0.001 |
+| Q head learning rate | 0.00085 |
+| Shared projection learning rate | 0.000025 |
+| Batch size | 200 |
+| Dropout | 0.4 |
+| Discount | 0.85 |
+| Advantage clipping | [0, 10] |
+| Augmented action loss coefficient | 0.075 |
+| Negative Q loss coefficient | 0.1 |
+| Random seed | 777 |
+
+Training follows input order and resamples the paired negative action and reward every 50 epochs. The observed and augmented supervised losses each use batch-level advantage weighting.
+
+## Validation and checkpoints
+
+Every 500 updates, both networks are evaluated on validation data. The selection score is the sum of HR and NDCG at 1, 5, 10 and 20. A tie favors the earlier step, then Main at the same step. Training stops after 12 consecutive checks without improvement.
+
+Each run creates a new directory under `artifacts/<dataset>/leasr/`. Use `--run-dir` to name a new directory explicitly.
+
+- `checkpoints/step_<n>/` contains both networks, the shared projection and a `record.json` with the network roles, scores and update counts. The best and latest steps also retain `training_state.pt` with all three Adam states and the random number generator states.
+- `selection.json` records the best validation checkpoint before the test split is opened. The selected network and its projection are restored from the same step. Only this network is scored on the test split. The result goes to `test.json`.
+
+To continue an interrupted run, set `RUN_DIR` to the run directory printed at startup. The resume check verifies the training and validation inputs, model dimensions, device type and training settings.
+
+```bash
+./scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py \
+  --dataset "$dataset" --resume "$RUN_DIR"
+```
 
 ## Citation
 

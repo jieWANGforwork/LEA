@@ -1,7 +1,8 @@
 """LEASR with offline language model states and a sequential ranking head."""
 
+import math
 import os
-import time
+from dataclasses import asdict, dataclass
 
 from lea_config import SEQUENCE_LENGTH, check_state_shapes, parse_leasr
 
@@ -14,8 +15,20 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, default_collate
 
+from leasr_checkpoints import (
+    NETWORKS,
+    input_digests,
+    open_run,
+    random_state,
+    restore_best,
+    restore_random_state,
+    resume_latest,
+    save_checkpoint,
+    seed_all,
+    write_json,
+)
 from le_layers import ScoreLayer, ScoreLayer1
 from evaluate import evaluate4LLMStateSAS
 from SASRecModules import MultiHeadAttention, PositionwiseFeedForward
@@ -95,7 +108,7 @@ class SASRecSQN(nn.Module):
         ff_out = self.feed_forward(self.ln_2(mh_attn_out))
         ff_out *= mask
         ff_out = self.ln_3(ff_out)
-        state_hidden = extract_axis_1(ff_out, len_states - 1).squeeze(1)
+        state_hidden = ff_out[torch.arange(len(states), device=states.device), len_states - 1]
         supervised_output = self.s_fc(state_hidden)
 
         state_hidden = torch.cat([state_hidden, llm_states], dim=1)
@@ -103,9 +116,7 @@ class SASRecSQN(nn.Module):
         acc_q_values = acc_q_learning_outputs[
             torch.arange(acc_q_learning_outputs.shape[0]), actions
         ]
-        for index in range(acc_target_Qs.shape[0]):
-            if is_done[index]:
-                acc_target_Qs[index] = torch.zeros([1, self.item_num])
+        acc_target_Qs.masked_fill_(is_done.bool().reshape(-1, 1), 0.0)
         acc_max_actions = torch.argmax(acc_target_Qs_s, dim=-1)
         next_state_acc_q_values = acc_target_Qs[
             torch.arange(acc_target_Qs.shape[0]), acc_max_actions
@@ -131,7 +142,9 @@ class SASRecSQN(nn.Module):
         ff_out = self.feed_forward(self.ln_2(mh_attn_out))
         ff_out *= mask
         ff_out = self.ln_3(ff_out)
-        next_state_hidden = extract_axis_1(ff_out, len_next_states - 1).squeeze(1)
+        next_state_hidden = ff_out[
+            torch.arange(len(next_states), device=next_states.device), len_next_states - 1
+        ]
         next_state_hidden = torch.cat([next_state_hidden, llm_next_states], dim=1)
         acc_q_values_next = self.dqn_fc1(next_state_hidden)
 
@@ -153,21 +166,280 @@ class SASRecSQN(nn.Module):
         return supervised_output
 
 
+@dataclass(frozen=True)
 class TrainingSettings:
-    eval_iter = 500
-    epochs = 30
-    batch_size = 100
-    lr = 0.0001
-    dropout_rate = 0.1
-    discount = 0.5
-    clip = 0
-    clip_max = 20
-    delta = 0.02
+    seed: int = 777
+    batch_size: int = 200
+    lr: float = 0.001
+    q_lr: float = 0.00085
+    head_lr: float = 0.000025
+    dropout_rate: float = 0.4
+    discount: float = 0.85
+    clip: float = 0.0
+    clip_max: float = 10.0
+    delta: float = 0.075
+    neg_q: float = 0.1
+    eval_iter: int = 500
+    eval_batch_size: int = 500
+    patience: int = 12
+    resample_epochs: int = 50
+
+
+def build_optimizers(networks, llm_model, args):
+    def network_optimizer(network):
+        rec = [p for name, p in network.named_parameters() if not name.startswith("dqn_fc1.")]
+        return torch.optim.Adam(
+            [
+                {"params": rec, "lr": args.lr},
+                {"params": network.dqn_fc1.parameters(), "lr": args.q_lr},
+            ]
+        )
+
+    optimizer1, optimizer2 = (network_optimizer(net) for net in networks)
+    # Both networks share one projection and one set of Adam moments.
+    optimizer_head1 = torch.optim.Adam(llm_model.score_head1.parameters(), lr=args.head_lr)
+    return optimizer1, optimizer2, optimizer_head1
+
+
+def apply_gradients(sqn_loss, optimizer, optimizer_head1):
+    optimizer.zero_grad()
+    optimizer_head1.zero_grad(set_to_none=True)
+    sqn_loss.backward()
+    if any(p.grad is None for group in optimizer_head1.param_groups for p in group["params"]):
+        raise RuntimeError("The Q loss did not produce a gradient for score_head1.")
+    optimizer.step()
+    optimizer_head1.step()
+
+
+def update(
+    args,
+    networks,
+    llm_model,
+    optimizers,
+    batch,
+    batch_idx,
+    llm_states_tensor,
+    llm_next_states_tensor,
+    device,
+):
+    sasRecSQN1, sasRecSQN2 = networks
+    optimizer1, optimizer2, optimizer_head1 = optimizers
+    state = batch["state"]
+    len_state = batch["len_state"]
+    next_state = batch["next_state"]
+
+    len_next_state = batch["len_next_state"]
+    action = batch["action"]
+    action_sample = batch["action_sample"]
+    action_pos_sample = batch["action_pos_sample"]
+    is_done = batch["is_done"]
+    state = torch.stack(state, dim=-1).long()
+    next_state = torch.stack(next_state, dim=-1).long()
+    bz = len(len_state)
+    llm_state = llm_states_tensor[
+        batch_idx * args.batch_size : (batch_idx * args.batch_size + bz)
+    ].to(device)
+    llm_next_state = llm_next_states_tensor[
+        batch_idx * args.batch_size : (batch_idx * args.batch_size + bz)
+    ].to(device)
+
+    pointer = np.random.randint(0, 2)
+    if pointer == 0:
+        main_QN = sasRecSQN1
+        target_QN = sasRecSQN2
+        optimizer = optimizer1
+
+    else:
+        main_QN = sasRecSQN2
+        target_QN = sasRecSQN1
+        optimizer = optimizer2
+
+    main_QN.zero_grad()
+    target_QN.zero_grad()
+
+    reward_q = batch["reward"]
+    reward_q_sample = batch["reward_sample"]
+    reward_q_pos_sample = batch["reward_pos_sample"]
+
+    action_pos_sample = action_pos_sample.reshape(-1)
+
+    llm_state = llm_model(llm_state)
+    llm_next_state = llm_model(llm_next_state)
+
+    acc_target_Qs1 = target_QN.forward_next_states(
+        next_state.to(device), len_next_state.to(device), llm_next_state
+    )
+    acc_target_Qs_selector1 = main_QN.forward_next_states(
+        next_state.to(device), len_next_state.to(device), llm_next_state
+    )
+
+    acc_target_Qs1_sample = target_QN.forward_next_states(
+        state.to(device), len_state.to(device), llm_state
+    )
+    acc_target_Qs_selector1_sample = main_QN.forward_next_states(
+        state.to(device), len_state.to(device), llm_state
+    )
+
+    acc_target_Qs1_pos_sample = target_QN.forward_next_states(
+        state.to(device), len_state.to(device), llm_state
+    )
+    acc_target_Qs_selector1_pos_sample = main_QN.forward_next_states(
+        state.to(device), len_state.to(device), llm_state
+    )
+
+    supervised_out, acc_q_loss, q_indexed_pos = main_QN(
+        state.to(device).long(),
+        len_state.to(device).long(),
+        action.to(device),
+        reward_q.to(device),
+        acc_target_Qs1.to(device),
+        acc_target_Qs_selector1.to(device),
+        is_done.to(device),
+        llm_state,
+    )
+
+    supervised_out_pos_sample, acc_q_loss_pos_sample, q_indexed_pos_sample = main_QN(
+        state.to(device).long(),
+        len_state.to(device).long(),
+        action_pos_sample.to(device),
+        reward_q_pos_sample.to(device),
+        acc_target_Qs1_pos_sample.to(device),
+        acc_target_Qs_selector1_pos_sample.to(device),
+        is_done.to(device),
+        llm_state,
+    )
+
+    _, acc_q_loss_neg_sample, q_indexed_neg = main_QN(
+        state.to(device).long(),
+        len_state.to(device).long(),
+        action_sample.to(device),
+        reward_q_sample.to(device),
+        acc_target_Qs1_sample.to(device),
+        acc_target_Qs_selector1_sample.to(device),
+        is_done.to(device),
+        llm_state,
+    )
+
+    # Keep the second augmented forward pass so dropout consumes the same draws.
+    main_QN(
+        state.to(device).long(),
+        len_state.to(device).long(),
+        action_pos_sample.to(device),
+        reward_q_pos_sample.to(device),
+        acc_target_Qs1_sample.to(device),
+        acc_target_Qs_selector1_sample.to(device),
+        is_done.to(device),
+        llm_state,
+    )
+    q_indexed_avg = (q_indexed_neg + q_indexed_pos) / 2
+    advantage = q_indexed_pos - q_indexed_avg
+
+    q_indexed_avg_pos_sample = (q_indexed_neg + q_indexed_pos_sample) / 2
+    advantage_pos_sample = q_indexed_pos_sample - q_indexed_avg_pos_sample
+
+    if args.clip >= 0:
+        advantage = torch.clamp(advantage, args.clip, args.clip_max)
+        advantage_pos_sample = torch.clamp(advantage_pos_sample, args.clip, args.clip_max)
+
+    # Preserve batch-level weighting for both action types. The advantage column
+    # multiplies the vector of example losses before the overall mean.
+    supervised_loss = torch.mul(
+        advantage, F.cross_entropy(supervised_out, action.to(device).long(), reduction="none"),
+    ).mean()
+
+    supervised_loss_pos_sample = torch.mul(
+        advantage_pos_sample,
+        F.cross_entropy(
+            supervised_out_pos_sample, action_pos_sample.to(device).long(), reduction="none"
+        ),
+    ).mean()
+    sqn_loss = (
+        supervised_loss
+        + acc_q_loss
+        + args.delta * (supervised_loss_pos_sample + acc_q_loss_pos_sample)
+        + args.neg_q * acc_q_loss_neg_sample
+    )
+
+    apply_gradients(sqn_loss, optimizer, optimizer_head1)
+    return int(pointer), sqn_loss.detach()
+
+
+TRAINING_FIELDS = (
+    "state",
+    "next_state",
+    "len_state",
+    "len_next_state",
+    "action",
+    "action_sample",
+    "action_pos_sample",
+    "is_done",
+    "reward",
+    "reward_sample",
+    "reward_pos_sample",
+)
+
+
+def pack_training_data(load_rows, cycle, seed, device):
+    # Negative resampling must not advance the model's dropout or role-selection streams.
+    origin = random_state(device)
+    try:
+        seed_all(seed + cycle)
+        rows = load_rows()
+        if hasattr(rows, "select_columns"):
+            rows = rows.select_columns(list(TRAINING_FIELDS))
+        columns = rows[:]
+        packed = {}
+        for key in TRAINING_FIELDS:
+            values = default_collate(columns[key])
+            if isinstance(values, list):
+                packed[key] = [value.to(device) for value in values]
+            else:
+                packed[key] = values.to(device)
+        return packed
+    finally:
+        restore_random_state(origin, device)
+
+
+def batch_at(packed, batch_idx, batch_size):
+    span = slice(batch_idx * batch_size, (batch_idx + 1) * batch_size)
+    return {
+        key: [v[span] for v in values] if isinstance(values, list) else values[span]
+        for key, values in packed.items()
+    }
+
+
+def validation_rows(loader, networks, pointer, step, device):
+    rows = []
+    for role, index in (("Main", pointer), ("Target", 1 - pointer)):
+        model = networks[index]
+        name = NETWORKS[index]
+        print(f"Validation  step {step}  {role}  {name}")
+        try:
+            score, metrics, count = evaluate4LLMStateSAS(loader, model, device)
+        finally:
+            model.train()
+        rows.append(
+            dict(step=step, role=role, network=name, val_acc=score, metrics=metrics, n=count)
+        )
+    return rows
+
+
+def test_selected(options, args, root, chosen, networks, head, device):
+    # Fix the choice before opening the test split. Only the selected network is scored.
+    write_json(root / "selection.json", chosen)
+    model = restore_best(root, chosen, networks, head)
+    test_data = Dataset_sequence_model_ID(options.paths.sequence("test"), "test")
+    loader = DataLoader(test_data, batch_size=args.eval_batch_size, shuffle=False)
+    print(f"Test  step {chosen['step']}  {chosen['role']}  {chosen['network']}")
+    score, metrics, count = evaluate4LLMStateSAS(loader, model, device)
+    result = dict(chosen=chosen, score=score, metrics=metrics, n=count)
+    write_json(root / "test.json", result)
+    return result
 
 
 def train(options):
     args = TrainingSettings()
-    inputs = options.paths.inputs(options.eval_split)
+    inputs = options.paths.inputs("val")
     state_size = SEQUENCE_LENGTH
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     item_num = len(pd.read_csv(inputs["items"]))
@@ -194,14 +466,33 @@ def train(options):
             paths=options.paths,
         )
 
-    train_data = training_rows()
+    n = len(reward_truth)
+    if not n or len(reward_neg) != n:
+        raise ValueError("Expected a nonempty reward pair for each training row.")
     llm_states = np.load(inputs["states"], allow_pickle=False)
     llm_next_states = np.load(inputs["next_states"], allow_pickle=False)
-    check_state_shapes(llm_states.shape, llm_next_states.shape, len(train_data), options.state_dim)
+    check_state_shapes(llm_states.shape, llm_next_states.shape, n, options.state_dim)
     llm_states_tensor = torch.from_numpy(llm_states)
     llm_next_states_tensor = torch.from_numpy(llm_next_states)
-    eval_data = Dataset_sequence_model_ID(inputs["evaluation"], options.eval_split)
-    eval_loader = DataLoader(eval_data, batch_size=500, shuffle=False)
+    validation_data = Dataset_sequence_model_ID(inputs["evaluation"], "val")
+    validation_loader = DataLoader(validation_data, batch_size=args.eval_batch_size, shuffle=False)
+    batches = math.ceil(n / args.batch_size)
+    spec = dict(
+        dataset=options.dataset,
+        items=item_num,
+        train_rows=n,
+        val_rows=len(validation_data),
+        batches_per_epoch=batches,
+        device=device.type,
+        sequence_dim=options.sequence_dim,
+        state_dim=options.state_dim,
+        projection_dim=options.projection_dim,
+        input_sha256=input_digests(inputs),
+        **asdict(args),
+    )
+    root = open_run(options, spec)
+    print(f"Run directory {root}", flush=True)
+    seed_all(args.seed)
 
     llm_model = Prompted4Dist(options.state_dim, options.projection_dim).to(device)
     network_args = dict(
@@ -215,181 +506,68 @@ def train(options):
     )
     sasRecSQN1 = SASRecSQN(**network_args).to(device)
     sasRecSQN2 = SASRecSQN(**network_args).to(device)
-    optimizer1 = torch.optim.Adam(sasRecSQN1.parameters(), lr=args.lr)
-    optimizer2 = torch.optim.Adam(sasRecSQN2.parameters(), lr=args.lr)
-    print(f"Dataset {options.dataset}, {item_num} items, {len(train_data)} training rows")
+    networks = (sasRecSQN1, sasRecSQN2)
+    head = llm_model.score_head1
+    optimizers = build_optimizers(networks, llm_model, args)
+    print(f"Dataset {options.dataset}, {item_num} items, {n} training rows")
     print(
         f"Sequence {options.sequence_dim}, LM {options.state_dim} -> "
         f"{options.projection_dim}, Q input {sasRecSQN1.dqn_fc1.in_features}"
     )
-    epoch_times = []
-    total_step = 0
-    train_loader = DataLoader(train_data, batch_size=args.batch_size, shuffle=False, num_workers=1)
-    for epoch in range(args.epochs):
-        if epoch > 5 and epoch % 50 == 0:
-            train_data = training_rows()
-            train_loader = DataLoader(
-                train_data, batch_size=args.batch_size, shuffle=False, num_workers=2
+    print(f"Adam learning rates: sequence {args.lr}, Q {args.q_lr}, projection {args.head_lr}")
+
+    last = None
+    if options.resume is not None:
+        last = resume_latest(root, spec, networks, head, optimizers, device)
+        print(f"Resuming from step {last['step']}")
+    total_step = last["step"] if last else 0
+    cycle = None
+    while last is None or last["stale"] < args.patience:
+        epoch, batch_idx = divmod(total_step, batches)
+        if cycle != epoch // args.resample_epochs:
+            cycle = epoch // args.resample_epochs
+            packed = pack_training_data(training_rows, cycle, args.seed, device)
+
+        batch = batch_at(packed, batch_idx, args.batch_size)
+        pointer, loss = update(
+            args,
+            networks,
+            llm_model,
+            optimizers,
+            batch,
+            batch_idx,
+            llm_states_tensor,
+            llm_next_states_tensor,
+            device,
+        )
+        total_step += 1
+        if total_step % 100 == 0:
+            if not torch.isfinite(loss).item():
+                raise FloatingPointError(f"Non-finite loss at step {total_step}")
+            print(f"Epoch {epoch}  step {total_step}  loss {loss.item():.6f}")
+        if total_step % args.eval_iter == 0:
+            rows = validation_rows(validation_loader, networks, pointer, total_step, device)
+            last = save_checkpoint(
+                root,
+                spec,
+                networks,
+                head,
+                optimizers,
+                rows,
+                last,
+                total_step,
+                pointer,
+                loss,
+                device,
+            )
+            best = last["best"]
+            print(
+                f"Best step {best['step']}  {best['role']}  {best['network']}  "
+                f"score {best['val_acc']:.9f}  patience {last['stale']}/{args.patience}",
+                flush=True,
             )
 
-        sasRecSQN1.train()
-        sasRecSQN2.train()
-        start_time = time.time()
-
-        for batch_idx, batch in enumerate(train_loader):
-
-            state = batch["state"]
-            len_state = batch["len_state"]
-            next_state = batch["next_state"]
-
-            len_next_state = batch["len_next_state"]
-            action = batch["action"]
-            action_sample = batch["action_sample"]
-            action_pos_sample = batch["action_pos_sample"]
-            is_done = batch["is_done"]
-            state = torch.stack(state, dim=-1).long()
-            next_state = torch.stack(next_state, dim=-1).long()
-            bz = len(len_state)
-            llm_state = llm_states_tensor[
-                batch_idx * args.batch_size : (batch_idx * args.batch_size + bz)
-            ].to(device)
-            llm_next_state = llm_next_states_tensor[
-                batch_idx * args.batch_size : (batch_idx * args.batch_size + bz)
-            ].to(device)
-
-            pointer = np.random.randint(0, 2)
-            if pointer == 0:
-                main_QN = sasRecSQN1
-                target_QN = sasRecSQN2
-                optimizer = optimizer1
-
-            else:
-                main_QN = sasRecSQN2
-                target_QN = sasRecSQN1
-                optimizer = optimizer2
-
-            main_QN.zero_grad()
-            target_QN.zero_grad()
-
-            reward_q = batch["reward"]
-            reward_q_sample = batch["reward_sample"]
-            reward_q_pos_sample = batch["reward_pos_sample"]
-
-            action_pos_sample = action_pos_sample.reshape(-1)
-
-            llm_state = llm_model(llm_state)
-            llm_next_state = llm_model(llm_next_state)
-
-            acc_target_Qs1 = target_QN.forward_next_states(
-                next_state.to(device), len_next_state.to(device), llm_next_state
-            )
-            acc_target_Qs_selector1 = main_QN.forward_next_states(
-                next_state.to(device), len_next_state.to(device), llm_next_state
-            )
-
-            acc_target_Qs1_sample = target_QN.forward_next_states(
-                state.to(device), len_state.to(device), llm_state
-            )
-            acc_target_Qs_selector1_sample = main_QN.forward_next_states(
-                state.to(device), len_state.to(device), llm_state
-            )
-
-            acc_target_Qs1_pos_sample = target_QN.forward_next_states(
-                state.to(device), len_state.to(device), llm_state
-            )
-            acc_target_Qs_selector1_pos_sample = main_QN.forward_next_states(
-                state.to(device), len_state.to(device), llm_state
-            )
-
-            supervised_out, acc_q_loss, q_indexed_pos = main_QN(
-                state.to(device).long(),
-                len_state.to(device).long(),
-                action.to(device),
-                reward_q.to(device),
-                acc_target_Qs1.to(device),
-                acc_target_Qs_selector1.to(device),
-                is_done.to(device),
-                llm_state,
-            )
-
-            supervised_out_pos_sample, acc_q_loss_pos_sample, q_indexed_pos_sample = main_QN(
-                state.to(device).long(),
-                len_state.to(device).long(),
-                action_pos_sample.to(device),
-                reward_q_pos_sample.to(device),
-                acc_target_Qs1_pos_sample.to(device),
-                acc_target_Qs_selector1_pos_sample.to(device),
-                is_done.to(device),
-                llm_state,
-            )
-
-            _, acc_q_loss_neg_sample, q_indexed_neg = main_QN(
-                state.to(device).long(),
-                len_state.to(device).long(),
-                action_sample.to(device),
-                reward_q_sample.to(device),
-                acc_target_Qs1_sample.to(device),
-                acc_target_Qs_selector1_sample.to(device),
-                is_done.to(device),
-                llm_state,
-            )
-
-            _, acc_q_loss_sample_pos, _ = main_QN(
-                state.to(device).long(),
-                len_state.to(device).long(),
-                action_pos_sample.to(device),
-                reward_q_pos_sample.to(device),
-                acc_target_Qs1_sample.to(device),
-                acc_target_Qs_selector1_sample.to(device),
-                is_done.to(device),
-                llm_state,
-            )
-            q_indexed_avg = (q_indexed_neg + q_indexed_pos) / 2
-            advantage = q_indexed_pos - q_indexed_avg
-
-            q_indexed_avg_pos_sample = (q_indexed_neg + q_indexed_pos_sample) / 2
-            advantage_pos_sample = q_indexed_pos_sample - q_indexed_avg_pos_sample
-
-            if args.clip >= 0:
-                advantage = torch.clamp(advantage, args.clip, args.clip_max)
-                advantage_pos_sample = torch.clamp(advantage_pos_sample, args.clip, args.clip_max)
-
-            supervised_loss = torch.mul(
-                advantage,
-                F.cross_entropy(supervised_out, action.to(device).long(), reduction="none"),
-            ).mean()
-
-            supervised_loss_pos_sample = torch.mul(
-                advantage_pos_sample,
-                F.cross_entropy(
-                    supervised_out_pos_sample, action_pos_sample.to(device).long(), reduction="none"
-                ),
-            ).mean()
-            sqn_loss = (
-                supervised_loss
-                + acc_q_loss
-                + args.delta * (supervised_loss_pos_sample + acc_q_loss_pos_sample)
-                + 0.1 * acc_q_loss_neg_sample
-            )
-
-            optimizer.zero_grad()
-            sqn_loss.backward()
-            optimizer.step()
-
-            total_step += 1
-
-            if total_step % 20 == 0:
-                print(f"Epoch {epoch}  step {total_step}  loss {sqn_loss.item():.6f}")
-            if total_step % args.eval_iter == 0:
-                for role, model in (("Main", main_QN), ("Target", target_QN)):
-                    network = "SQN1" if model is sasRecSQN1 else "SQN2"
-                    print(f"{options.eval_split}  step {total_step}  {role}  {network}")
-                    evaluate4LLMStateSAS(eval_loader, model, device)
-                    model.train()
-
-        epoch_times.append(time.time() - start_time)
-        print(f"Epoch {epoch + 1}/{args.epochs} took {epoch_times[-1]:.1f}s")
-    print(f"Total training time {sum(epoch_times):.1f}s")
+    return test_selected(options, args, root, last["best"], networks, head, device)
 
 
 if __name__ == "__main__":

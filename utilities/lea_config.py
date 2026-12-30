@@ -125,7 +125,9 @@ def parse_dataset(parser, argv=None):
     return args
 
 
-def leasr_parser(description="Train LEASR from offline state, reward and action files."):
+def leasr_parser(
+    description="Train LEASR and test the best validation checkpoint.", *, checker=False
+):
     parser = dataset_parser(description)
     parser.add_argument(
         "--sequence-dim",
@@ -144,12 +146,28 @@ def leasr_parser(description="Train LEASR from offline state, reward and action 
         type=positive_int,
         help="Output width of score_head1 (defaults to the stored state width).",
     )
-    parser.add_argument(
-        "--eval-split",
-        choices=("val", "test"),
-        default="test",
-        help="Split read at each evaluation. Choose val for model development.",
-    )
+    if checker:
+        parser.add_argument(
+            "--eval-split",
+            choices=("val", "test"),
+            default="val",
+            help="Check this split alongside the training inputs.",
+        )
+    else:
+        # Accept older invocations specifying val, but never select on the test split.
+        parser.add_argument("--eval-split", choices=("val",), default="val", help=argparse.SUPPRESS)
+        output = parser.add_mutually_exclusive_group()
+        output.add_argument(
+            "--run-dir",
+            type=Path,
+            help="New output directory. Defaults to a fresh run under the dataset's artifacts.",
+        )
+        output.add_argument(
+            "--resume",
+            type=Path,
+            metavar="RUN_DIR",
+            help="Continue an interrupted run from its latest complete checkpoint.",
+        )
     return parser
 
 

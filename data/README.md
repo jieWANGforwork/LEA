@@ -8,8 +8,8 @@ For `--dataset D`, put the following files in `data/external/D/`. Replace `D` wi
 | `item_metadata.csv` | One row per item in ID order. The preparation scripts use `item_idx` and `title`. |
 | `item_metadata.pkl` | Only needed for fitting item tokens. A metadata table with `item_idx`, `title`, `description`, `category` and `brand`. |
 | `D_train_data_sequence10_id_title.json` | Ordered training examples |
-| `D_val_data_sequence10_id_title.json` | Validation examples for `--eval-split val` |
-| `D_test_data_sequence10_id_title.json` | Test examples for `--eval-split test` |
+| `D_val_data_sequence10_id_title.json` | Validation examples for checkpoint selection |
+| `D_test_data_sequence10_id_title.json` | Held-out examples for the final test of the selected checkpoint |
 
 Only load pickle files and model weights from trusted sources.
 

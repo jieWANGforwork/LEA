@@ -79,7 +79,7 @@ def validate_inputs(inputs, state_dim):
 
 
 def main():
-    parser = leasr_parser(__doc__)
+    parser = leasr_parser(__doc__, checker=True)
     parser.add_argument(
         "--layout-only",
         action="store_true",

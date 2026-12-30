@@ -23,10 +23,13 @@ def evaluate4LLMStateSAS(loader, model, device):
     if not total_clicks:
         raise ValueError("The evaluation split is empty.")
     val_acc = 0
+    metrics = {}
     print(f"Examples {total_clicks}")
     for i, k in enumerate(topk):
         hr_click = hit_clicks[i] / total_clicks
         ng_click = ndcg_clicks[i] / total_clicks
         val_acc = val_acc + hr_click + ng_click
+        metrics[f"HR@{k}"] = float(hr_click)
+        metrics[f"NDCG@{k}"] = float(ng_click)
         print(f"HR@{k} {hr_click:.6f}  NDCG@{k} {ng_click:.6f}")
-    return val_acc
+    return float(val_acc), metrics, total_clicks
