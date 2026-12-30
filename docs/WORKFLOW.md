@@ -1,112 +1,60 @@
-# End-to-End Workflow
+# Offline LE preparation
 
-The project follows the paper's two-stage design.
+All stages use the same `--dataset` name and directory roots as [LEASR](../README.md). Run them from the repository root with `./scripts/run_python.sh`. Each script accepts `--help` without loading a model. You can supply previously prepared [training inputs](../artifacts/README.md) and skip these stages.
 
-Prepare the [Industry data](../data/README.md) before generating feedback. If you have the [required model inputs](DATA_AND_ARTIFACT_MANIFEST.md), go directly to training.
+## Item tokens
 
-## Stage 1: Pre-stage LE Feedback Definition
-
-The pre-stage builds the LLM environment feedback used by the formal RL models. It should be run before LE-based training variants such as `LEAR`, `LEAS`, and `LEASR`.
-
-| Step | Paper role | Main script | Required inputs | Expected outputs |
-| --- | --- | --- | --- | --- |
-| 1 | Item tokenization | `code/pre_stage/item_tokenization/build_item_tokens.py` | item metadata, local LLM | item token embeddings under `artifacts/models/Industry/token_inversion/mistral/` |
-| 2 | Reward training sample construction | `code/pre_stage/reward_model/sample_reward_training_pairs.py` | item tokens, sequence data | reward training batches/checkpoints |
-| 3 | Reward Model training | `code/pre_stage/reward_model/train_reward_state_model.py` | item tokens, reward prompts, local LLM | adapters and score heads under `artifacts/models/Industry/generation/item_token/mistral/` |
-| 4 | Reward generation | `code/pre_stage/reward_model/generate_reward_values.py` | trained Reward Model | reward arrays under `artifacts/models/Industry/item_token/` |
-| 5 | State generation | `code/pre_stage/state_model/generate_llm_states.py` | item tokens, sequence data, local LLM | `artifacts/states/llm_states.npy` |
-| 6 | Next-state generation | `code/pre_stage/state_model/generate_sa2c_llm_states.py` or `collect_llm_states.py` | sequence data, local LLM | `artifacts/states/llm_next_states.npy` |
-| 7 | Action generation | `code/pre_stage/action_model/generate_augmented_actions.py` | item tokens, sequence data, local LLM | positive action samples under `artifacts/actions/` |
-| 8 | Action post-processing | `code/pre_stage/action_model/process_augmented_actions.py` | generated action CSV shards | merged positive action CSV |
-
-Recommended execution order:
+Prepare the [metadata](../data/README.md) and install the text resources used for item descriptions. Choose the language model that will consume the item tokens.
 
 ```bash
-bash scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py
-bash scripts/run_python.sh code/pre_stage/reward_model/sample_reward_training_pairs.py
-bash scripts/run_python.sh code/pre_stage/reward_model/train_reward_state_model.py
-bash scripts/run_python.sh code/pre_stage/reward_model/generate_reward_values.py
-bash scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py
-bash scripts/run_python.sh code/pre_stage/state_model/generate_sa2c_llm_states.py
-bash scripts/run_python.sh code/pre_stage/action_model/generate_augmented_actions.py
+dataset=Books
+python3 -m nltk.downloader stopwords punkt punkt_tab
+./scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py \
+  --dataset "$dataset" --lm mistral
 ```
 
-If action generation is split into multiple files:
+The [item token builder](../code/pre_stage/item_tokenization/build_item_tokens.py) supports `mistral` and `llama2`. It writes ordered shards under `models/token_inversion/<lm>/` in the dataset's artifact directory. The same catalog order must be used by the teacher, the tokenizer and the sequence files.
+
+In the commands below, model paths are relative to `artifacts/<dataset>/models/`. For files named `items_float16_300_0.pth`, `items_float16_300_1.pth` and so on, specify the prefix up to `items_float16_300`. Choose a prefix for the matching base model. The scripts check the shard numbering and total item count.
+
+## State
+
+The [state exporter](../code/pre_stage/state_model/generate_llm_states.py) loads a Mistral adapter, encodes the current and next histories in training order and writes the two state matrices. Set `STATE_ADAPTER` to the relative directory of your trained adapter.
 
 ```bash
-bash scripts/run_python.sh code/pre_stage/action_model/process_augmented_actions.py \
-  --left artifacts/actions/part_1.csv \
-  --right artifacts/actions/part_2.csv \
-  --output artifacts/actions/positive_actions.csv
+./scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py \
+  --dataset "$dataset" --adapter "$STATE_ADAPTER" \
+  --item-token-prefix token_inversion/mistral/items_float16_300
 ```
 
-## Stage 2: Formal Training
+## Reward
 
-Formal training consumes the Industry interaction data and, for LE variants, the generated LE artifacts.
+For training scripts, pass `--dataset` and `--item-token-prefix`. Use `--domain` to set the category wording in item prompts. The default wording uses the dataset name.
 
-| Experiment family | Scripts | Uses state | Uses reward | Uses action augmentation |
-| --- | --- | --- | --- | --- |
-| Baselines | `code/formal_training/baselines/*.py` | No | No or original reward | No |
-| `SNQN` | `code/formal_training/*/snqn/snqn.py` | No | Original reward | No |
-| `SA2C` | `code/formal_training/baselines/sa2c_baseline.py` | No | Original reward | No |
-| `LEAR` | `lear.py` | No | Yes | Yes |
-| `LEAS` | `leas.py` | Yes | No | Yes |
-| `LEASR` | `leasr.py` | Yes | Yes | Yes |
-| `LEAS'R` | `leas_prime_r.py` | State-only variant | Yes | Yes |
+| Component | Purpose |
+| --- | --- |
+| [Prompt pair preparation](../code/pre_stage/reward_model/prepare_reward_pairs.py) | Create twenty distinct negative candidates per training row, excluding the observed action. |
+| [Pairwise reward training](../code/pre_stage/reward_model/train_reward_model.py) | Fit a Llama 2 adapter and score head from positive and sampled negative items. |
+| [Reward training with cosine scores](../code/pre_stage/reward_model/train_reward_model_cosine.py) | Compute an additional similarity score with Mistral. The optimizer uses the pairwise reward loss. |
+| [Joint state and reward training](../code/pre_stage/reward_model/train_reward_state_model.py) | Train a Mistral adapter with the state and reward objectives. |
+| [Reward scoring](../code/pre_stage/reward_model/generate_reward_values.py) | Score prepared prompts with a Llama 2 `--adapter` and `--score-head`. |
 
-The active runtime inputs for the main Industry LE variants are:
+The prompt pair builder uses `--dataset` and optional `--domain`. It needs at least 21 items and writes `datasets/Dataset_Reward_generation_distill_token.pkl`. Keep an existing pair table when scoring a fixed candidate set. Resampling changes the negative IDs.
 
-```text
-data/external/Industry/Industry_train_data_sequence10_id_title.json
-data/external/Industry/Industry_test_data_sequence10_id_title.json
-artifacts/models/Industry/item_token/reward_pos_item_token_mistral.npy
-artifacts/models/Industry/item_token/reward10_neg_item_token_mistral.npy
-artifacts/states/llm_states.npy
-artifacts/states/llm_next_states.npy
-artifacts/actions/pos_sample_distill_item_tokenIndustry_llama2_0.csv
-artifacts/datasets/RM_dist_item_token_llama_neg_samples20.pkl
-artifacts/prompts/prompt_item_token_state_tokens.pkl
-```
+Reward training uses up to the first 10,000 training rows. The scoring script takes `--source augmented` for the action CSV or `--source positive` and `--source negative` for prepared prompt groups in `datasets/Dataset_Reward_generation_distill_token.pkl`. The grouped table requires `pos_sample_prompt`, `neg_sample_prompt` and `action_sample` with twenty rows per example.
 
-Main SASRec + SA2C runs:
+Scoring writes separate scores and action IDs under `rewards/`. These are intermediate outputs. The main loader expects the [aligned reward arrays and negative IDs](../artifacts/README.md) from the same reward model and candidate order. Supply that matching set separately. The scorer cannot infer it from filenames.
+
+## Action
+
+Both action scripts require a Llama 2 action adapter, a compatible 64-dimensional candidate model checkpoint (`--teacher`) and matching item tokens. Supply these weights separately. The [top-five selector](../code/pre_stage/action_model/generate_item_token_augmented_actions.py) draws from ranks 1–5. The [alternate selector](../code/pre_stage/action_model/generate_augmented_actions.py) draws from ranks 23–27. Choose the selector matching the adapter.
 
 ```bash
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/lear.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas_prime_r.py
+./scripts/run_python.sh code/pre_stage/action_model/generate_item_token_augmented_actions.py \
+  --dataset "$dataset" --adapter "$ACTION_ADAPTER" --teacher "$TEACHER" \
+  --item-token-prefix token_inversion/llama2/items_float16_300 --output full.csv
+./scripts/run_python.sh code/pre_stage/action_model/process_augmented_actions.py \
+  --dataset "$dataset" --parts full.csv
 ```
 
-Use `code/formal_training/baselines/sa2c_baseline.py` for the SA2C baseline.
-
-Main SASRec + SNQN runs:
-
-```bash
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/snqn.py
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/lear.py
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/leas.py
-bash scripts/run_python.sh code/formal_training/sasrec/snqn/leasr.py
-```
-
-Main GRU runs:
-
-```bash
-bash scripts/run_python.sh code/formal_training/gru/sa2c/leasr.py
-bash scripts/run_python.sh code/formal_training/gru/snqn/leasr.py
-```
-
-## Stage 3: Evaluation and Inference
-
-The formal training scripts call evaluation utilities during training. The evaluation functions compute hit ratio and NDCG at multiple cutoffs.
-
-Key utility file:
-
-```text
-utilities/evaluate.py
-```
-
-Model inference uses the sequential recommender's `forward_eval` method. The LLM generates feedback offline.
-
-Save exported metrics in `results/`. The selected training script defines
-its settings in `Args`. See [default hyperparameters](../config/industry_default.yaml)
-and [example paths](../config/paths.example.yaml).
+For large datasets, use `--start-row` and `--stop-row` to create consecutive, non-overlapping slices. The stop index is exclusive. Pass their filenames to the [action merger](../code/pre_stage/action_model/process_augmented_actions.py) in training order. It checks histories and item IDs before writing `actions/augmented_actions.csv`.

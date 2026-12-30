@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export PYTHONPATH="${PROJECT_ROOT}/utilities:${PROJECT_ROOT}:${PYTHONPATH:-}"
-export WANDB_MODE="${WANDB_MODE:-disabled}"
-
-cd "${PROJECT_ROOT}"
-python "$@"
+PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$PROJECT_ROOT"
+export PYTHONPATH="$PROJECT_ROOT/utilities${PYTHONPATH:+:$PYTHONPATH}"
+exec "${PYTHON:-python3}" "$@"

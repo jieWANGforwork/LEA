@@ -1,14 +1,11 @@
-# Install PyTorch separately for the target CUDA version:
-# https://pytorch.org/get-started/locally/
+# Install PyTorch for your platform before installing the remaining packages.
+torch
 numpy
 pandas
-torch
+datasets
+accelerate
 transformers
 peft
-bitsandbytes
-datasets
+sentencepiece
 nltk
 tqdm
-wandb
-setproctitle
-scikit-learn

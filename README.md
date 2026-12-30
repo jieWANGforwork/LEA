@@ -1,166 +1,59 @@
-# LEA: Reinforcement Learning-based Recommender Systems with Large Language Models
+# LEA
 
-**Paper:** [Reinforcement Learning-based Recommender Systems with Large Language Models for State Reward and Action Modeling](https://doi.org/10.1145/3626772.3657767), SIGIR 2024
+[Reinforcement Learning-based Recommender Systems with Large Language Models for State Reward and Action Modeling](https://doi.org/10.1145/3626772.3657767) · SIGIR 2024 · [PDF](paper/SIGIR24.pdf)
 
-[Paper PDF](paper/SIGIR24.pdf)
+LEASR uses a language model to prepare three kinds of feedback for sequential recommendation. **State** represents the interaction history, **reward** scores candidate items, and **action** supplies an additional positive item for training. At ranking time, the sequence encoder scores items without calling the language model.
 
----
+## Setup
 
-## Overview
-
-LEA is a reinforcement-learning framework for sequential recommendation that uses a large language model to construct an offline environment. The language model provides semantic feedback for state, reward, and action modeling, while efficient sequential recommenders perform the final ranking.
-
-The repository contains implementations for GRU- and SASRec-based recommenders trained with SNQN and SA2C objectives. The LLM-generated feedback is prepared before recommender training, so recommendation inference does not require an online LLM call.
-
-## Method
-
-LEA models three forms of feedback:
-
-- **State modeling:** enriches user states with semantic representations generated from interaction histories.
-- **Reward modeling:** estimates action-specific reward signals with an LLM-based reward model.
-- **Action modeling:** generates likely positive actions for training-data augmentation.
-
-The experiment variants combine these components as follows:
-
-| Method | State | Reward | Action |
-| --- | ---: | ---: | ---: |
-| `LEA` |  |  | ✓ |
-| `LEAR` |  | ✓ | ✓ |
-| `LEAS` | ✓ |  | ✓ |
-| `LEASR` | ✓ | ✓ | ✓ |
-| `LEAS'R` | state-only variant | ✓ | ✓ |
-
-## Environment Setup
-
-### Prerequisites
-
-- Python 3.10
-- A CUDA-capable NVIDIA GPU
-- Conda or another Python environment manager
-- Local access to the Hugging Face language model used for the LE pre-stage
-
-### Installation
+Use Python 3.10 and install PyTorch for your hardware. The offline language model stages also require access to the corresponding base models and adapters.
 
 ```bash
 git clone https://github.com/jieWANGforwork/LEA.git
 cd LEA
-
-conda create -n lea python=3.10
-conda activate lea
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
 ```
 
-Install the PyTorch build that matches the CUDA version on your system, then install the remaining dependencies:
+## Select a dataset
+
+Pass a dataset name with `--dataset`. The name selects both `data/external/<dataset>/` and `artifacts/<dataset>/`. You can change the parent directories with `--data-root` and `--artifact-root`. Data and model weights are supplied separately.
+
+`Books` is an example directory name. Preview the resolved files and dimensions before preparing any data.
 
 ```bash
-python -m pip install -r requirements.txt
-python -m nltk.downloader stopwords punkt
+dataset=Books
+python3 scripts/validate_project.py --dataset "$dataset" --eval-split val --layout-only
 ```
 
-## Data Preparation
-
-The experiments use the **Industrial and Scientific** category of the [Amazon Reviews dataset](https://nijianmo.github.io/amazon/index.html). Prepare the item data and interaction sequences under:
-
-```text
-data/external/Industry/
-├── item_data.csv
-├── Industry_train_data_sequence10_id_title.json
-├── Industry_val_data_sequence10_id_title.json
-├── Industry_test_data_sequence10_id_title.json
-├── Industry_train_data_state10_sequence10_id_title.json
-├── Industry_val_data_state10_sequence10_id_title.json
-└── Industry_test_data_state10_sequence10_id_title.json
-```
-
-The sequence files store user interaction histories and their next-item labels. See [`data/README.md`](data/README.md) for the expected file organization.
-
-## Models and Generated Feedback
-
-Place local Hugging Face-compatible model files under `artifacts/models/llm/`. The pre-stage scripts write item representations and reward-model files to `artifacts/models/Industry/`, state representations to `artifacts/states/`, and augmented actions to `artifacts/actions/`.
-
-Example paths are provided in [`config/paths.example.yaml`](config/paths.example.yaml). Experiment hyperparameters are summarized in [`config/industry_default.yaml`](config/industry_default.yaml), while executable settings are defined by the `Args` class in each training script.
-
-## Running Experiments
-
-The project runner sets the repository import paths and starts a selected Python entry point:
+1. Arrange the [item tables and interaction sequences](data/README.md).
+2. Prepare the [offline LE inputs](docs/WORKFLOW.md) or supply the [aligned artifacts](artifacts/README.md) directly.
+3. Check the inputs for the selected dataset and start training.
 
 ```bash
-bash scripts/run_python.sh <path-to-script.py>
+python3 scripts/validate_project.py --dataset "$dataset" --eval-split val
+./scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py \
+  --dataset "$dataset" --eval-split val
 ```
 
-Select a GPU with `LEA_CUDA_VISIBLE_DEVICES` when required:
+## Model dimensions
 
-```bash
-export LEA_CUDA_VISIBLE_DEVICES=0
-```
+| Option | Default | Controls |
+| --- | ---: | --- |
+| `--sequence-dim` | 64 | Item embeddings, sequence encoder and ranking head input |
+| `--state-dim` | 4096 | Width of each stored LM state |
+| `--projection-dim` | Same as `--state-dim` | Output of `score_head1` |
 
-### Generate LE Feedback
+The Q head receives the sequence state concatenated with the projected LM state. Its default input width is **64 + 4096 = 4160**. With `--projection-dim 64` the input width is 128 and the stored states stay 4096-dimensional.
 
-Run the pre-stage components in dependency order:
-
-```bash
-bash scripts/run_python.sh code/pre_stage/item_tokenization/build_item_tokens.py
-bash scripts/run_python.sh code/pre_stage/reward_model/sample_reward_training_pairs.py
-bash scripts/run_python.sh code/pre_stage/reward_model/train_reward_state_model.py
-bash scripts/run_python.sh code/pre_stage/reward_model/generate_reward_values.py
-bash scripts/run_python.sh code/pre_stage/state_model/generate_llm_states.py
-bash scripts/run_python.sh code/pre_stage/state_model/generate_sa2c_llm_states.py
-bash scripts/run_python.sh code/pre_stage/action_model/generate_augmented_actions.py
-```
-
-### Train Baselines
-
-```bash
-bash scripts/run_python.sh code/formal_training/baselines/gru_baseline.py
-bash scripts/run_python.sh code/formal_training/baselines/sasrec_baseline.py
-bash scripts/run_python.sh code/formal_training/baselines/sqn_baseline.py
-bash scripts/run_python.sh code/formal_training/baselines/sa2c_baseline.py
-```
-
-### Train LE Variants
-
-The training scripts are organized as:
-
-```text
-code/formal_training/<backbone>/<framework>/<method>.py
-```
-
-For example, run the SASRec + SA2C variants with:
-
-```bash
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/lear.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leasr.py
-bash scripts/run_python.sh code/formal_training/sasrec/sa2c/leas_prime_r.py
-```
-
-GRU and SNQN implementations follow the same directory convention. Set dataset paths, model paths, and experiment hyperparameters in the selected script before training.
-
-## Repository Structure
-
-```text
-LEA/
-├── code/
-│   ├── pre_stage/             # LLM environment construction
-│   └── formal_training/       # baselines, LE models, and ablations
-├── utilities/                 # data, model, reward, and evaluation utilities
-├── config/                    # experiment and path examples
-├── scripts/                   # project runner
-├── data/                      # dataset directory
-├── artifacts/                 # models and generated LE feedback
-├── results/                   # experiment outputs
-├── docs/                      # detailed usage documentation
-└── paper/SIGIR24.pdf          # paper
-```
+The training loop optimizes the two recommendation networks. Its shared projection participates in the forward pass and stays outside their optimizers.
 
 ## Evaluation
 
-Evaluation is performed during training through `utilities/evaluate.py`. The reported ranking metrics include Hit Ratio and NDCG at multiple cutoffs, including HR@5, HR@10, HR@20, NDCG@5, NDCG@10, and NDCG@20.
-
-For the complete experimental workflow, see [`docs/WORKFLOW.md`](docs/WORKFLOW.md) and [`docs/TRAINING_AND_INFERENCE.md`](docs/TRAINING_AND_INFERENCE.md).
+The [training entry point](code/formal_training/sasrec/sa2c/leasr.py) reports HR and NDCG at 1, 5, 10 and 20 for both networks every 500 updates. The log identifies the split, step, role and network. Use `--eval-split val` for development. Omitting this option selects `test`. The entry point reports metrics without automatically selecting or saving a checkpoint.
 
 ## Citation
-
-If you use this code in your research, please cite:
 
 ```bibtex
 @inproceedings{wang2024reinforcement,

@@ -1,28 +1,42 @@
-import argparse
-from pathlib import Path
+"""Combine consecutive action slices in training-row order."""
 
-import pandas as pd
+import ast
+import json
 
-
-def merge_augmented_action_files(left_path: Path, right_path: Path, output_path: Path) -> None:
-    left = pd.read_csv(left_path)
-    right = pd.read_csv(right_path)
-    merged = pd.concat([left, right], ignore_index=True)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    merged.to_csv(output_path, index=False)
-    print(f"Saved {len(merged)} augmented action rows to {output_path}")
+from lea_config import dataset_parser, parse_dataset
+from preparation import relative_file
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Merge two generated positive-action CSV files into one action augmentation file."
-    )
-    parser.add_argument("--left", required=True, type=Path, help="First generated action CSV file.")
-    parser.add_argument("--right", required=True, type=Path, help="Second generated action CSV file.")
-    parser.add_argument("--output", required=True, type=Path, help="Merged output CSV file.")
-    return parser.parse_args()
+def merge(args):
+    import pandas as pd
+
+    paths = args.paths
+    with paths.sequence("train").open(encoding="utf-8") as handle:
+        train = json.load(handle)
+    files = [paths.actions.parent / part for part in args.parts]
+    if len(set(files)) != len(files) or paths.actions in files:
+        raise ValueError("Provide distinct action slices and exclude the output file.")
+    merged = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
+    if len(merged) != len(train):
+        raise ValueError(f"Expected {len(train)} action rows, got {len(merged)}.")
+    for i, state in enumerate(merged["state"]):
+        if ast.literal_eval(state) != train[i]["state"]:
+            raise ValueError(f"Action slice order differs from training data at row {i}.")
+    n_items = len(pd.read_csv(paths.data / "item_data.csv"))
+    predicted = merged["predict"]
+    if not predicted.between(0, n_items - 1).all() or (predicted % 1 != 0).any():
+        raise ValueError("Invalid predicted item ID.")
+    merged[["state", "predict"]].to_csv(paths.actions, index=False)
+    print(f"Saved {len(merged)} actions to {paths.actions}")
 
 
 if __name__ == "__main__":
-    args = parse_args()
-    merge_augmented_action_files(args.left, args.right, args.output)
+    parser = dataset_parser(__doc__)
+    parser.add_argument(
+        "--parts",
+        nargs="+",
+        required=True,
+        type=relative_file,
+        help="Ordered CSV files under the selected dataset's actions directory.",
+    )
+    merge(parse_dataset(parser))
